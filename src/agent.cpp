@@ -2687,6 +2687,11 @@ bool Agent::request_app_cert_install(const std::string& dev_id)
     msg += obn::json::escape(app_cert);
     msg += ",\"crl\":";
     msg += obn::json::escape(crl);
+    // Bambu Studio's install carries these two fields, and an H3C will not
+    // trust the certificate without them (see app_cert_install_studio_tag).
+    const bool studio_tag = obn::config::current().app_cert_install_studio_tag;
+    if (studio_tag)
+        msg += R"(,"c_type":"studio","c_capability":1)";
     msg += "}}";
 
     int rc = send_message(dev_id, msg, /*qos=*/0);
@@ -2695,7 +2700,8 @@ bool Agent::request_app_cert_install(const std::string& dev_id)
                  dev_id.c_str(), rc);
         return false;
     }
-    OBN_INFO("app_cert_install dev=%s: request published", dev_id.c_str());
+    OBN_INFO("app_cert_install dev=%s: request published (studio tag %s)",
+             dev_id.c_str(), studio_tag ? "on" : "off");
     return true;
 }
 
