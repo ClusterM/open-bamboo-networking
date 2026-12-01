@@ -2687,6 +2687,11 @@ bool Agent::request_app_cert_install(const std::string& dev_id)
     msg += obn::json::escape(app_cert);
     msg += ",\"crl\":";
     msg += obn::json::escape(crl);
+#if ABI_VERSION >= 0x020804
+    // Stock agents send these from 02.08.04 on; some firmware (H3C
+    // 01.01.03.00) does not trust the cert without them.
+    msg += R"(,"c_type":"studio","c_capability":1)";
+#endif
     msg += "}}";
 
     int rc = send_message(dev_id, msg, /*qos=*/0);
