@@ -90,10 +90,11 @@ per ABI). Plugin downloads are cached in
                           default; POST /device/region answers 400 without it.
 --cert-lan-only 0|1       lan_only argument for install_device_cert during
                           bring-up; Studio passes is_lan_mode_printer().
-                          Default 1. A cloud-paired printer needs 0: only
-                          that branch publishes app_cert_install and gets
-                          printer_cert back, and without it every print:*
-                          publish is rejected with -4030 (see §9).
+                          Default 1. Up to agent 02.09.01 a cloud-paired
+                          printer needs 0: only that branch publishes
+                          app_cert_install and gets printer_cert back, and
+                          without it every print:* publish is rejected with
+                          -4030 (see §9). 02.09.02 already installs on 1.
 --log-out PATH            also mirror every JSON event line to this file
 --keep-tmpdir             leave the per-run /tmp/obn-plugin-runner-* alone
 --fast-exit               flush logs then `_Exit(0)` instead of letting
