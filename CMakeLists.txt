@@ -580,7 +580,7 @@ endif()
 # the slicer side is the H.264 decoder.
 
 # --------------------------------------------------------------------------
-# liblive555.so  (stub; used by the real BambuSource internally)
+# liblive555.so  (stub; stock BambuSource loads it, ours does not)
 # --------------------------------------------------------------------------
 
 add_library(live555 SHARED stubs/live555.cpp)
@@ -622,42 +622,15 @@ install(TARGETS BambuSource
     RUNTIME DESTINATION plugins
 )
 
-# liblive555 is trickier. On Linux both slicers ship it as part of their
-# own plugin bundle and nothing in the camera path of *this* port calls
-# into it -- our stub exists only to satisfy a "file exists" check in
-# PresetUpdater on Studio, so the OTA-update banner stays quiet. On
-# Windows OrcaSlicer ships a real ~4.4 MB live555.dll alongside its
-# DirectShow filter; replacing it with our 10 kB stub breaks unrelated
-# Orca code paths that load it lazily. The rule below is: only install
-# the stub if there is no existing live555 at the target, or the existing
-# one looks like a previous obn stub (small file, < 64 kB). Real
-# vendor-supplied live555 builds are at least ~4 MB on every platform we
-# have seen, so the heuristic is safe.
-if(WIN32)
-    set(_obn_live555_dst_name "live555.dll")
-elseif(APPLE)
-    set(_obn_live555_dst_name "liblive555.dylib")
-else()
-    set(_obn_live555_dst_name "liblive555.so")
-endif()
-install(CODE "
-    set(_src \"$<TARGET_FILE:live555>\")
-    set(_dst \"\${CMAKE_INSTALL_PREFIX}/plugins/${_obn_live555_dst_name}\")
-    set(_install_stub TRUE)
-    if(EXISTS \"\${_dst}\")
-        file(SIZE \"\${_dst}\" _existing_size)
-        if(_existing_size GREATER 65536)
-            message(STATUS
-                \"obn: keeping existing live555 (\${_existing_size} bytes) at \${_dst}; \"
-                \"looks like the slicer's vendor build, not our stub\")
-            set(_install_stub FALSE)
-        endif()
-    endif()
-    if(_install_stub)
-        message(STATUS \"obn: installing live555 stub to \${_dst}\")
-        file(INSTALL \"\${_src}\" DESTINATION \"\${CMAKE_INSTALL_PREFIX}/plugins\")
-    endif()
-")
+# Always overwrite. The stub only has to exist: PresetUpdater treats a
+# plugin cache as incomplete without it. Stock BambuSource is the only
+# caller (LoadLibrary + Live555Tunnel_*); this install replaces that
+# library with ours, which never opens live555. The Windows "arm" vendor
+# DLL is an x64 binary and cannot load in a native ARM process.
+install(TARGETS live555
+    LIBRARY DESTINATION plugins
+    RUNTIME DESTINATION plugins
+)
 
 # DirectShow Source Filter registration: BambuSource.dll exports
 # DllRegisterServer / DllUnregisterServer (HKCU only, no admin needed)

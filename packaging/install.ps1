@@ -321,18 +321,11 @@ if (Test-Path $srcSource) {
 $srcLive = Join-Path $MatchedDir "live555.dll"
 $dstLive = Join-Path $DestDir "live555.dll"
 if (Test-Path $srcLive) {
-    $installLive = $true
-    if (Test-Path $dstLive) {
-        $existingSize = (Get-Item $dstLive).Length
-        if ($existingSize -gt 65536) {
-            $installLive = $false
-            Write-Info "Keeping existing live555.dll ($existingSize bytes, looks like vendor build)"
-        }
-    }
-    if ($installLive) {
-        Copy-Item -Path $srcLive -Destination $dstLive -Force
-        Write-Info "Installed live555.dll"
-    }
+    # Always replace. Our BambuSource never loads live555; the stock one
+    # does, and this install replaces that DLL in the same step. The vendor
+    # file shipped for Windows ARM is x64 and will not load there.
+    Copy-Item -Path $srcLive -Destination $dstLive -Force
+    Write-Info "Installed live555.dll"
 }
 
 # OTA manifest (Bambu Studio only)

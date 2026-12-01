@@ -313,21 +313,12 @@ if [ -f "$MATCHED_DIR/$BAMBUSOURCE_NAME" ]; then
     info "Installed $BAMBUSOURCE_NAME"
 fi
 
-# live555 stub — only install if no existing large file
+# live555 stub. Always replace: our BambuSource never loads it, and this
+# install replaces the stock BambuSource (the only caller) in the same step.
 if [ -f "$MATCHED_DIR/$LIVE555_NAME" ]; then
-    INSTALL_LIVE555=true
-    if [ -f "$DEST_DIR/$LIVE555_NAME" ]; then
-        existing_size=$(wc -c < "$DEST_DIR/$LIVE555_NAME" | tr -d ' ')
-        if [ "$existing_size" -gt 65536 ]; then
-            INSTALL_LIVE555=false
-            info "Keeping existing $LIVE555_NAME (${existing_size} bytes, looks like vendor build)"
-        fi
-    fi
-    if [ "$INSTALL_LIVE555" = true ]; then
-        cp "$MATCHED_DIR/$LIVE555_NAME" "$DEST_DIR/$LIVE555_NAME"
-        adhoc_sign "$DEST_DIR/$LIVE555_NAME"
-        info "Installed $LIVE555_NAME"
-    fi
+    cp "$MATCHED_DIR/$LIVE555_NAME" "$DEST_DIR/$LIVE555_NAME"
+    adhoc_sign "$DEST_DIR/$LIVE555_NAME"
+    info "Installed $LIVE555_NAME"
 fi
 
 # OTA manifest (Bambu Studio only)
