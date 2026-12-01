@@ -292,17 +292,19 @@ const char* encrypted_field_for(const obn::json::Object& obj)
 }
 
 // Applies device-cert field encryption to the parsed `print` object in place:
-// adds `<field>_enc` (RSA). On a secured printer (`developer_mode == false`)
+// adds `<field>_enc` (RSA). On a secured printer (`mode == DevMode::Secured`)
 // the cleartext field is then DROPPED, because secured firmware reads only
 // *_enc and rejects a message carrying both (gcode_line -> err 84033545
-// "mqtt message verify failed"; research/§10.3). When `developer_mode == true`
-// the cleartext is kept, because Developer Mode firmware ignores *_enc and
-// reads the cleartext instead. The caller derives `developer_mode` per printer
-// from push_status print.fun bit 29 (Agent::developer_mode_effective).
+// "mqtt message verify failed"; project_file -> err 84033544 at file verify;
+// research/§10.3). When `mode` is `On` (Developer Mode) or `Unknown` the
+// cleartext is kept: Developer Mode firmware ignores *_enc and reads the
+// cleartext, and before the first fun frame either mode is possible, so the
+// cleartext must stay. The caller derives `mode` per printer from push_status
+// print.fun bit 29 (Agent::developer_mode_state).
 // Idempotent when `*_enc` already exists. Without a device key (or when RSA
 // fails) logs ERROR and leaves the cleartext.
 void encrypt_print_fields(obn::json::Object& obj, EVP_PKEY* device_pub,
-                          bool developer_mode)
+                          DevMode mode)
 {
     const char* field = encrypted_field_for(obj);
     if (!field) return;
@@ -323,7 +325,7 @@ void encrypt_print_fields(obn::json::Object& obj, EVP_PKEY* device_pub,
         return;
     }
     obj[enc_key] = obn::json::Value(std::move(enc));
-    if (!developer_mode)
+    if (mode == DevMode::Secured)
         obj.erase(it);
 }
 
@@ -335,7 +337,7 @@ void encrypt_print_fields(obn::json::Object& obj, EVP_PKEY* device_pub,
 std::string build_command_dump(const std::string& root_key,
                                const std::string& payload,
                                EVP_PKEY*          device_pub,
-                               bool               developer_mode,
+                               DevMode            mode,
                                std::string*       siblings_out = nullptr)
 {
     auto root = obn::json::parse(payload);
@@ -355,7 +357,7 @@ std::string build_command_dump(const std::string& root_key,
         }
     }
     obn::json::Object obj = cmd.as_object(); // copy for mutation
-    encrypt_print_fields(obj, device_pub, developer_mode);
+    encrypt_print_fields(obj, device_pub, mode);
     return obn::json::Value(std::move(obj)).dump();
 }
 
@@ -413,7 +415,7 @@ bool slicer_signing_key_present()
 }
 
 std::string maybe_sign(const std::string& payload_json, EVP_PKEY* device_pub,
-                       bool developer_mode)
+                       DevMode mode)
 {
     const std::string root_key = signable_root_key(payload_json);
     if (root_key.empty()) return payload_json;
@@ -429,7 +431,7 @@ std::string maybe_sign(const std::string& payload_json, EVP_PKEY* device_pub,
     // format, which is what every capture we have looks like.
     std::string siblings;
     const std::string dump = build_command_dump(root_key, payload_json, device_pub,
-                                                developer_mode, &siblings);
+                                                mode, &siblings);
     if (dump.empty()) return payload_json; // malformed; pass through
     const std::string body = dump + siblings;
 

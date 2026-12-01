@@ -1300,35 +1300,17 @@ void Agent::harvest_developer_mode(const std::string& dev_id,
                                    const std::string& json)
 {
     // Prefilter: fun is a push_status/pushall field. The closing quote keeps
-    // this from matching "fun2". Full status frames (msg 0) are parsed even
-    // without it, to spot firmware that never reports fun.
-    const bool has_fun = json.find("\"fun\"") != std::string::npos;
-    const bool maybe_full = json.find("\"push_status\"") != std::string::npos &&
-                            json.find("\"msg\":0") != std::string::npos;
-    if (!has_fun && !maybe_full) return;
+    // this from matching "fun2". A frame without fun leaves the device
+    // Unknown (developer_mode_state keeps cleartext), which covers firmware
+    // that never reports fun (Developer Mode, pre-secured builds such as an
+    // X1C on X1Plus ota 99.00.00.00, a P1S in Developer Mode — #152, #161).
+    if (json.find("\"fun\"") == std::string::npos) return;
 
     std::string perr;
     auto root = obn::json::parse(json, &perr);
     if (!root) return;
     const auto& fun = root->find("print.fun");
-    if (!fun.is_string()) {
-        // A full status report without print.fun comes from firmware that
-        // predates the secured mode (seen on an X1C running X1Plus,
-        // ota 99.00.00.00). Such firmware reads only the cleartext fields:
-        // with ttcode dropped in favour of ttcode_enc it answers
-        // liveview.prepare with "no ttcode" and never starts its TUTK server.
-        // Treat it like Developer Mode so cleartext is kept. A later frame
-        // that does carry fun overrides this.
-        const auto& msg = root->find("print.msg");
-        if (root->find("print.command").as_string() != "push_status" ||
-            !msg.is_number() || msg.as_int() != 0)
-            return;
-        std::lock_guard<std::mutex> lk(mu_);
-        if (dev_mode_on_by_dev_.emplace(dev_id, true).second)
-            OBN_INFO("dev=%s full status has no print.fun: firmware without "
-                     "secured mode, keeping cleartext fields", dev_id.c_str());
-        return;
-    }
+    if (!fun.is_string()) return;
     const std::string& hex = fun.as_string();
     if (hex.empty()) return;
 
@@ -1352,21 +1334,14 @@ void Agent::harvest_developer_mode(const std::string& dev_id,
                  dev_on ? "clear" : "set");
 }
 
-bool Agent::developer_mode_effective(const std::string& dev_id) const
+obn::signing::DevMode Agent::developer_mode_state(const std::string& dev_id) const
 {
-    {
-        std::lock_guard<std::mutex> lk(mu_);
-        auto it = dev_mode_on_by_dev_.find(dev_id);
-        if (it != dev_mode_on_by_dev_.end()) return it->second;
-    }
-    // No fun frame seen yet. Assume secured (Developer Mode off, drop
-    // cleartext) only when the full signing material is present, because
-    // that is the only mode we can actually drive; without keys we can
-    // neither sign nor field-encrypt, so cleartext must be kept. Computed
-    // outside the lock (slicer_app_cert_usable re-parses PEM/CRL).
-    const bool have_material = obn::signing::slicer_signing_key_present()
-                            && obn::signing::slicer_app_cert_usable();
-    return !have_material;
+    std::lock_guard<std::mutex> lk(mu_);
+    auto it = dev_mode_on_by_dev_.find(dev_id);
+    if (it == dev_mode_on_by_dev_.end())
+        return obn::signing::DevMode::Unknown;
+    return it->second ? obn::signing::DevMode::On
+                      : obn::signing::DevMode::Secured;
 }
 
 void Agent::harvest_tutk_server_status(const std::string& dev_id,
@@ -1583,7 +1558,7 @@ int Agent::send_message_to_printer(const std::string& dev_id,
 
     EVP_PKEY* dev_pub = cert_store::get_printer_pub_key(dev_id);
     std::string signed_json =
-        obn::signing::maybe_sign(json_str, dev_pub, developer_mode_effective(dev_id));
+        obn::signing::maybe_sign(json_str, dev_pub, developer_mode_state(dev_id));
     if (dev_pub) EVP_PKEY_free(dev_pub);
     if (sign)
         OBN_DEBUG("SIGNED-ENVELOPE dev=%s bytes=%zu json=%s",
@@ -3410,7 +3385,7 @@ int Agent::cloud_send_message(const std::string& dev_id,
 
     EVP_PKEY* dev_pub = cert_store::get_printer_pub_key(dev_id);
     std::string signed_json =
-        obn::signing::maybe_sign(json_str, dev_pub, developer_mode_effective(dev_id));
+        obn::signing::maybe_sign(json_str, dev_pub, developer_mode_state(dev_id));
     if (dev_pub) EVP_PKEY_free(dev_pub);
     return sess->publish(dev_id, signed_json, qos);
 }

@@ -9,6 +9,17 @@ typedef struct evp_pkey_st EVP_PKEY;
 
 namespace obn::signing {
 
+// Printer secured-mode state, derived from push_status print.fun bit 29.
+//   Secured — Developer Mode off: firmware reads *_enc and rejects a message
+//             that also carries the cleartext field (research/§10.3).
+//   On      — Developer Mode on: firmware reads the cleartext field and
+//             ignores *_enc.
+//   Unknown — no fun frame seen yet. The mode cannot be told apart, so the
+//             cleartext is KEPT next to *_enc: a Developer Mode printer needs
+//             it, and a secured printer reports fun before its first print, so
+//             it leaves Unknown before this matters.
+enum class DevMode { Secured, On, Unknown };
+
 // Returns a signed envelope JSON for {"print":{...}} or {"liveview":{"command":"prepare",...}} payloads.
 // All other message types pass through unchanged.
 //
@@ -17,17 +28,18 @@ namespace obn::signing {
 // form that goes on the wire): `url_enc` / `param_enc` / `ttcode_enc` are added
 // for the field the command carries (url for project_file, param for gcode_line,
 // ttcode for prepare).
-// `developer_mode` selects what happens to the cleartext field afterwards:
-//   false (secured) — the cleartext is DROPPED (secured firmware reads only
-//     *_enc and rejects a message carrying both — research/§10.3);
-//   true  (Developer Mode) — the cleartext is KEPT (firmware ignores *_enc).
-// Callers derive `developer_mode` per printer from push_status print.fun bit
-// 29. Transforms are idempotent (skipped when the `_enc` field already exists)
+// `mode` selects what happens to the cleartext field afterwards:
+//   Secured — the cleartext is DROPPED (secured firmware reads only *_enc and
+//     rejects a message carrying both — research/§10.3);
+//   On / Unknown — the cleartext is KEPT (Developer Mode ignores *_enc and
+//     reads the cleartext; Unknown keeps it to cover either mode).
+// Callers derive `mode` per printer from push_status print.fun bit 29.
+// Transforms are idempotent (skipped when the `_enc` field already exists)
 // and no-ops when `device_pub` is null or encryption fails, in which case the
 // cleartext field is kept (pure-LAN ftp:// path without a device key).
 std::string maybe_sign(const std::string& payload_json,
                        EVP_PKEY* device_pub = nullptr,
-                       bool developer_mode = false);
+                       DevMode mode = DevMode::Secured);
 
 // True when maybe_sign() would actually sign `payload_json` — i.e. it carries a
 // top-level "print", "upgrade" or signable "liveview" object and a slicer key is

@@ -411,19 +411,40 @@ static int test_gcode_line_param_encrypted()
 
 static int test_developer_mode_keeps_cleartext()
 {
-    // Developer Mode (maybe_sign developer_mode=true): firmware ignores *_enc
-    // and reads cleartext, so the cleartext param must be KEPT alongside
-    // param_enc.
+    // Developer Mode (DevMode::On): firmware ignores *_enc and reads cleartext,
+    // so the cleartext param must be KEPT alongside param_enc.
     const std::string gcode   = "G28\n";
     const std::string payload =
         R"({"print":{"command":"gcode_line","param":"G28\n","sequence_id":"7b"}})";
     const std::string env =
-        obn::signing::maybe_sign(payload, g_test_key, /*developer_mode=*/true);
+        obn::signing::maybe_sign(payload, g_test_key, obn::signing::DevMode::On);
     auto val = obn::json::parse(env);
     CHECK(val);
     CHECK(val->find("print.param").as_string()     == gcode);       // kept
     CHECK(val->find("print.param_enc").kind()      == obn::json::Value::Kind::String);
     CHECK(rsa_decrypt_blocks_b64(val->find("print.param_enc").as_string()) == gcode);
+    return 0;
+}
+
+static int test_unknown_mode_keeps_cleartext()
+{
+    // Unknown (no fun frame seen yet): a Developer Mode printer needs the
+    // cleartext, so project_file must carry both url_enc and the cleartext url
+    // (#161). A secured printer reports fun before its first print, so it is
+    // Secured by then and never reaches this path with a real job.
+    const std::string url   = "ftp://model.3mf";
+    const std::string param = "Metadata/plate_1.gcode";
+    const std::string payload =
+        R"({"print":{"command":"project_file","param":")" + param +
+        R"(","url":")" + url + R"(","sequence_id":"8u"}})";
+    const std::string env =
+        obn::signing::maybe_sign(payload, g_test_key, obn::signing::DevMode::Unknown);
+    auto val = obn::json::parse(env);
+    CHECK(val);
+    CHECK(val->find("print.url").as_string()       == url);          // kept
+    CHECK(val->find("print.url_enc").kind()        == obn::json::Value::Kind::String);
+    CHECK(rsa_decrypt_blocks_b64(val->find("print.url_enc").as_string()) == url);
+    CHECK(val->find("print.param").as_string()     == param);
     return 0;
 }
 
@@ -510,8 +531,8 @@ static int test_liveview_prepare_ttcode_encrypted()
         R"({"liveview":{"authkey":"c0c597fc","command":"prepare","passwd":"a71c21","region":"us","sequence_id":"21143","ttcode":")" +
         ttcode + R"("}})";
 
-    // Secured printer (developer_mode = false): ttcode_enc added, cleartext ttcode dropped.
-    const std::string env_sec = obn::signing::maybe_sign(payload, g_test_key, /*developer_mode=*/false);
+    // Secured printer (DevMode::Secured): ttcode_enc added, cleartext ttcode dropped.
+    const std::string env_sec = obn::signing::maybe_sign(payload, g_test_key, obn::signing::DevMode::Secured);
     auto val_sec = obn::json::parse(env_sec);
     CHECK(val_sec);
     CHECK(val_sec->find("header.sign_string").kind() == obn::json::Value::Kind::String);
@@ -521,8 +542,8 @@ static int test_liveview_prepare_ttcode_encrypted()
     CHECK(val_sec->find("liveview.authkey").as_string() == "c0c597fc");
     CHECK(val_sec->find("liveview.passwd").as_string()  == "a71c21");
 
-    // Developer Mode printer (developer_mode = true): ttcode_enc added, cleartext ttcode kept.
-    const std::string env_dev = obn::signing::maybe_sign(payload, g_test_key, /*developer_mode=*/true);
+    // Developer Mode printer (DevMode::On): ttcode_enc added, cleartext ttcode kept.
+    const std::string env_dev = obn::signing::maybe_sign(payload, g_test_key, obn::signing::DevMode::On);
     auto val_dev = obn::json::parse(env_dev);
     CHECK(val_dev);
     CHECK(val_dev->find("liveview.ttcode").as_string()  == ttcode);
@@ -703,6 +724,7 @@ int main()
     if (test_device_security_sign_is_raw_timestamp() != 0) rc = 1;
     if (test_gcode_line_param_encrypted()  != 0) rc = 1;
     if (test_developer_mode_keeps_cleartext() != 0) rc = 1;
+    if (test_unknown_mode_keeps_cleartext() != 0) rc = 1;
     if (test_project_file_url_encrypted_secured_drops() != 0) rc = 1;
     if (test_project_file_no_key_keeps_url() != 0) rc = 1;
     if (test_no_device_key_leaves_cleartext() != 0) rc = 1;
