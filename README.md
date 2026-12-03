@@ -718,3 +718,8 @@ GNU Affero General Public License v3.0 (AGPL-3.0) — see [LICENSE](LICENSE).
 - [Sber](https://messenger.online.sberbank.ru/sl/Lnb2OLE4JsyiEhQgC)
 - [Donation Alerts](https://www.donationalerts.com/r/clustermeerkat)
 - [Boosty](https://boosty.to/cluster)
+- Bitcoin (BTC): `bc1qfd2lu38anwcnylg73j9qatekt5pn029vu28xhe`
+- Etherium (ETH, USDT, USDC): `0x35Add3263e2Af1aCFB387eaC76D4787E52182Fc5`
+- TON (GRAM): `UQChAGOrZdOnAVY529swJv9RDlls7RlPnCY-20ulmW8exe21`
+- TRON (TRX, USDT): `TP89JnbccPHd1kTxjGVn1xPPgvc2hoJyxA`
+- Solana (SOL, USDT, USDC): `DDp1R31WBfa3GSKnWwb2f6jQUSDqoAQ46gKEB41nD9fh`
