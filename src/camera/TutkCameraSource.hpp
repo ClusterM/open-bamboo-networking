@@ -21,7 +21,8 @@
 namespace obn {
 namespace camera {
 
-// Fills p from a bambu:///tutk URL; false when uid or passwd is missing.
+// Fills p from a bambu:///tutk URL; false when uid/passwd is missing,
+// a query value has malformed percent escapes, or a decoded value contains NUL.
 bool parse_tutk_url(const std::string& url, tutk::TutkSessionParams& p);
 
 class TutkCameraSource : public ICameraSource {
