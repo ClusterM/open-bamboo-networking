@@ -3142,14 +3142,15 @@ int Agent::connect_cloud()
     //     verification (CloudSession::start() no longer skips either
     //     check now that this hands it a trust anchor that actually
     //     validates the real chain).
+    //   - Android: no OpenSSL-readable trust store either, same bundle.
     //   - lan_tls_skip_verify = 1 disables both checks on every platform,
     //     for TLS-inspecting proxies or a stale bundle.
     std::string cloud_ca;
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__ANDROID__)
     cloud_ca = obn::tls::ensure_cloud_ca_bundle_file(config_dir());
     if (cloud_ca.empty()) {
         OBN_WARN("connect_cloud: failed to write vendored CA bundle; "
-                  "cloud MQTT connect will likely fail on Windows unless "
+                  "cloud MQTT connect will likely fail unless "
                   "lan_tls_skip_verify = 1");
     }
 #endif

@@ -99,9 +99,9 @@ configure_file(
     @ONLY)
 
 # Compile in a standard root CA bundle (see include/obn/cloud_ca_bundle.hpp
-# for why: Windows has no usable default trust store for mosquitto/OpenSSL
-# to validate the cloud MQTT broker against). Linux/macOS use the system
-# trust store, so the bundle is Windows-only.
+# for why: Windows and Android have no default trust store that
+# mosquitto/OpenSSL can read to validate the cloud broker against).
+# Linux/macOS use the system trust store, so they do not get the bundle.
 #
 # MSVC caps a single string literal at 65535 bytes (C2026 "string too big"),
 # well under the ~189 KB bundle, so split it into chunks and emit them as
@@ -110,7 +110,7 @@ configure_file(
 # end on a newline: the bundle has non-ASCII CA names, and under /utf-8 a
 # literal that starts or ends mid-sequence gets mangled.
 set(OBN_CLOUD_CA_SOURCES "")
-if(WIN32)
+if(WIN32 OR ANDROID)
     set(_obn_cacert_path "${CMAKE_CURRENT_SOURCE_DIR}/resources/cacert.pem")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
                  "${_obn_cacert_path}")
