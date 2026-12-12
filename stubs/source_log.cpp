@@ -229,6 +229,12 @@ static FILE* open_default_log_file()
         if (FILE* f = open_log_file((dd + "\\obn-bambusource.log").c_str()))
             return f;
     }
+#elif defined(__ANDROID__)
+    // No HOME or /tmp for apps; the main plugin publishes its config dir.
+    if (const char* cfg = obn::lan_tls::env_var_get(obn::lan_tls::kEnvConfigDir)) {
+        std::string p = std::string(cfg) + "/obn-bambusource.log";
+        if (FILE* f = open_log_file(p.c_str())) return f;
+    }
 #else
     if (const char* xdg = std::getenv("XDG_STATE_HOME")) {
         std::string p = std::string(xdg) + "/bambu-studio/obn-bambusource.log";

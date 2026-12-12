@@ -467,8 +467,16 @@ std::string merged_trust_bundle_path(const std::string& ca_file,
          << ::getpid() << '-'
 #endif
          << std::chrono::steady_clock::now().time_since_epoch().count() << ".pem";
-    std::filesystem::path out =
-        std::filesystem::temp_directory_path(ec) / name.str();
+#if defined(__ANDROID__)
+    // libc++ falls back to /data/local/tmp, which apps cannot write: without
+    // TMPDIR use the config dir.
+    const char* tmpdir = std::getenv("TMPDIR");
+    std::filesystem::path tmp = (tmpdir && *tmpdir) ? std::filesystem::path(tmpdir)
+                                                    : std::filesystem::path(config_dir_snapshot());
+#else
+    std::filesystem::path tmp = std::filesystem::temp_directory_path(ec);
+#endif
+    std::filesystem::path out = tmp / name.str();
     if (out.empty()) return ca_file;
 
     std::ofstream f(out, std::ios::binary);

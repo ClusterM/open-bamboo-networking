@@ -1,5 +1,6 @@
 #include "obn/cover_cache.hpp"
 
+#include "obn/config.hpp"
 #include "obn/log.hpp"
 #include "obn/tunnel_upload.hpp"
 #include "obn/zip_read.hpp"
@@ -217,6 +218,12 @@ std::string temp_dir()
         if (*v) return v;
     }
     std::error_code ec;
+#if defined(__ANDROID__)
+    // libc++ falls back to /data/local/tmp, which apps cannot write: without
+    // TMPDIR use the config dir.
+    const char* tmpdir = std::getenv("TMPDIR");
+    fs::path base = (tmpdir && *tmpdir) ? fs::path(tmpdir) : fs::path(obn::config::dir());
+#else
     fs::path base = fs::temp_directory_path(ec);
     if (ec || base.empty()) {
 #ifdef _WIN32
@@ -225,6 +232,7 @@ std::string temp_dir()
         base = "/tmp";
 #endif
     }
+#endif
     fs::path dir = base / "obn-covers";
     fs::create_directories(dir, ec);
     return dir.string();
