@@ -467,6 +467,9 @@ if(WIN32)
     target_link_libraries(bambu_networking PRIVATE
         ws2_32 crypt32 secur32 bcrypt iphlpapi)
 endif()
+if(ANDROID)
+    target_link_libraries(bambu_networking PRIVATE log)
+endif()
 
 # Output filename:
 #   POSIX  -> libbambu_networking.so / libbambu_networking.dylib
@@ -589,6 +592,9 @@ else()
         OpenSSL::SSL OpenSSL::Crypto
         ${CMAKE_DL_LIBS}
     )
+    if(ANDROID)
+        target_link_libraries(BambuSource PRIVATE log)
+    endif()
 endif()
 
 # RTSPS is handled by stubs/rtsp_client.cpp + stubs/rtsp_passthrough.cpp,

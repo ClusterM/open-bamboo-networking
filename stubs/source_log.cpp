@@ -14,6 +14,10 @@
 #include <ctime>
 #include <string>
 
+#if defined(__ANDROID__)
+#  include <android/log.h>
+#endif
+
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
@@ -294,8 +298,15 @@ static void emit_line(LogLevel lvl, const char* buf)
 
     if (FILE* fp = mirror_log_fp())
         std::fprintf(fp, "%s [%s] [%ld] %s\n", ts, level_tag(lvl), tid, buf);
+#if defined(__ANDROID__)
+    // An app's stderr goes nowhere; logcat takes its place. TRACE can carry
+    // camera credentials, so it stays out of the system log.
+    if (lvl != LL_TRACE && echo_stderr_enabled())
+        __android_log_write(ANDROID_LOG_VERBOSE + lvl, "obn-bs", buf);
+#else
     if (echo_stderr_enabled())
         std::fprintf(stderr, "[obn-bs] %s [%s] [%ld] %s\n", ts, level_tag(lvl), tid, buf);
+#endif
 }
 
 static void vlog(LogLevel lvl, Logger logger, void* ctx, const char* fmt, va_list ap)
