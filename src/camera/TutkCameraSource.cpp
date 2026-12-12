@@ -9,49 +9,6 @@ namespace camera {
 
 namespace {
 
-// Value of `key` in a query string, matched only at a parameter boundary so
-// "key" does not match inside "authkey=".
-std::string query_param(const std::string& query, const std::string& key)
-{
-    const std::string needle = key + "=";
-    size_t pos = 0;
-    for (;;) {
-        pos = query.find(needle, pos);
-        if (pos == std::string::npos) return {};
-        if (pos == 0 || query[pos - 1] == '&') break;
-        pos += 1;
-    }
-    pos += needle.size();
-    auto end = query.find('&', pos);
-    return end == std::string::npos ? query.substr(pos) : query.substr(pos, end - pos);
-}
-
-} // namespace
-
-bool parse_tutk_url(const std::string& url, tutk::TutkSessionParams& p)
-{
-    const std::string scheme = "bambu://";
-    if (url.compare(0, scheme.size(), scheme) != 0) return false;
-    auto q = url.find('?');
-    if (q == std::string::npos) return false;
-    const std::string query = url.substr(q + 1);
-
-    p.uid      = query_param(query, "uid");
-    p.passwd   = query_param(query, "passwd");
-    p.authkey  = query_param(query, "authkey");
-    p.region   = query_param(query, "region");
-    p.relay_id = query_param(query, "channel");
-    if (p.uid.empty() || p.passwd.empty()) return false;
-
-    for (char& c : p.uid)
-        if (c >= 'a' && c <= 'z') c -= 0x20;
-    if (p.region != "cn" && p.region != "eu") p.region = "us";
-    if (p.relay_id.empty()) p.relay_id = p.uid;
-    return true;
-}
-
-namespace {
-
 bool jpeg_dimensions(const uint8_t* data, size_t size, int& width, int& height)
 {
     if (size < 4 || data[0] != 0xff || data[1] != 0xd8) return false;
