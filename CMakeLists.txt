@@ -247,6 +247,14 @@ else()
     set(OBN_MACOS_STATIC_DEPS OFF)
 endif()
 
+# Android apps have no system OpenSSL or libcurl to link against, so they are
+# always embedded there, from an OpenSSL 3 prefix given by OPENSSL_ROOT_DIR.
+if((APPLE AND OBN_MACOS_STATIC_DEPS) OR ANDROID)
+    set(OBN_STATIC_DEPS ON)
+else()
+    set(OBN_STATIC_DEPS OFF)
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -301,6 +309,13 @@ else()
     )
 endif()
 
+if(ANDROID)
+    # The host app may link its own OpenSSL/libcurl statically and export
+    # them. Keep the archives we embed out of our dynamic symbol table, so
+    # neither side can bind to the other's copy.
+    add_link_options(LINKER:--exclude-libs,ALL)
+endif()
+
 # --------------------------------------------------------------------------
 # libbambu_networking.so  (main plugin)
 # --------------------------------------------------------------------------
@@ -309,6 +324,8 @@ endif()
 #   - Linux: pkg-config for libcurl; OpenSSL/zlib via CMake.
 #   - macOS (OBN_MACOS_STATIC_DEPS ON, default): Homebrew OpenSSL static
 #     archives + vendored static libcurl (no Homebrew runtime NEEDED).
+#   - Android: the same static embed, OpenSSL from OPENSSL_ROOT_DIR, zlib
+#     from the NDK sysroot (FindZLIB picks its libz.a, linked in as well).
 #   - Windows: vcpkg manifest for curl/openssl/zlib; mosquitto is always
 #     vendored via FetchContent (same as Linux).
 if(WIN32)
@@ -320,7 +337,7 @@ else()
     # Must be set before find_package(OpenSSL) AND before the vendored
     # curl subdirectory's own find_package(OpenSSL), so both resolve
     # libssl.a / libcrypto.a from OPENSSL_ROOT_DIR (brew openssl@3).
-    if(APPLE AND OBN_MACOS_STATIC_DEPS)
+    if(OBN_STATIC_DEPS)
         set(OPENSSL_USE_STATIC_LIBS TRUE)
     endif()
     find_package(OpenSSL COMPONENTS SSL REQUIRED)
@@ -331,13 +348,13 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/VendorMosquitto.cmake")
 obn_vendor_mosquitto_setup()
 
 # CURL imported target: PkgConfig::CURL on Linux, vendored static on
-# macOS (OBN_MACOS_STATIC_DEPS), CURL::libcurl on Windows (vcpkg). We
-# expose a unified alias so the per-target target_link_libraries calls
-# below stay platform-free.
+# macOS (OBN_MACOS_STATIC_DEPS) and Android, CURL::libcurl on Windows
+# (vcpkg). We expose a unified alias so the per-target
+# target_link_libraries calls below stay platform-free.
 add_library(obn_curl_iface INTERFACE)
 if(WIN32)
     target_link_libraries(obn_curl_iface INTERFACE CURL::libcurl)
-elseif(APPLE AND OBN_MACOS_STATIC_DEPS)
+elseif(OBN_STATIC_DEPS)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/VendorCurl.cmake")
     obn_vendor_curl_setup()
     target_link_libraries(obn_curl_iface INTERFACE obn_vendor_curl_iface)
