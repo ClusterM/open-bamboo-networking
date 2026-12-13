@@ -437,6 +437,30 @@ bool parse_url(const std::string& url, TunnelUrl* out)
     return !out->host.empty() && out->port > 0;
 }
 
+// The URL as the log may show it: the access code (`passwd=`, the
+// `<user>:<passwd>@` of RTSP(S)) and the TUTK `authkey=` masked.
+static std::string url_for_log(const std::string& url)
+{
+    std::string out = url;
+    for (const char* key : {"passwd=", "authkey="}) {
+        const std::size_t klen = std::strlen(key);
+        for (std::size_t i = out.find(key); i != std::string::npos; i = out.find(key, i)) {
+            i += klen;
+            std::size_t end = out.find('&', i);
+            if (end == std::string::npos) end = out.size();
+            out.replace(i, end - i, "***");
+        }
+    }
+    const std::size_t scheme = out.find("___");
+    const std::size_t at     = out.find('@');
+    if (scheme != std::string::npos && at != std::string::npos && scheme < at) {
+        const std::size_t colon = out.find(':', scheme);
+        if (colon != std::string::npos && colon < at)
+            out.replace(colon + 1, at - colon - 1, "***");
+    }
+    return out;
+}
+
 // -----------------------------------------------------------------------
 // OpenSSL one-time init via tls_socket (shared with RTSPS / FTPS paths).
 // -----------------------------------------------------------------------
@@ -786,7 +810,8 @@ int read_rtsp(Tunnel* t, Bambu_Sample* sample)
 
 int open_tutk(Tunnel* t)
 {
-    log_fmt(t->logger, t->log_ctx, "open_tutk: starting TUTK session url=%.160s", t->url.raw_url.c_str());
+    log_fmt(t->logger, t->log_ctx, "open_tutk: starting TUTK session url=%.160s",
+            url_for_log(t->url.raw_url).c_str());
     t->tutk_source = std::make_unique<obn::camera::TutkCameraSource>(t->url.raw_url);
     if (!t->tutk_source->open()) {
         log_fmt(t->logger, t->log_ctx, "open_tutk: failed to open TUTK stream");
@@ -2071,7 +2096,7 @@ static int bambu_create_impl(Bambu_Tunnel* tunnel, char const* path)
     auto* t = new Tunnel();
     // Hide the password from the mirror log but keep the host/port/user
     // portion so we know what the caller actually asked for.
-    log_fmt(t->logger, t->log_ctx, "Bambu_Create: url=%.160s%s", path,
+    log_fmt(t->logger, t->log_ctx, "Bambu_Create: url=%.160s%s", url_for_log(path).c_str(),
             std::strlen(path) > 160 ? "..." : "");
     if (!parse_url(path, &t->url)) {
         log_fmt(t->logger, t->log_ctx, "Bambu_Create: bad URL");
