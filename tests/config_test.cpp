@@ -43,10 +43,12 @@ static int test_parse_keys()
                "# comment\n"
                " log_level = debug \n"
                "cloud_global_api_host = https://api-dev.bambulab.net\n"
+               "os_override = windows\n"
                "unknown_key = ignored\n");
     const auto cfg = obn::config::load_or_create(dir.string());
     CHECK(cfg.log_level == "debug");
     CHECK(cfg.cloud_global_api_host == "https://api-dev.bambulab.net");
+    CHECK(cfg.os_override == "windows");
     CHECK(cfg.log_stderr.empty());
     return 0;
 }

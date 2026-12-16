@@ -735,8 +735,10 @@ int create_task(const std::string& api, const std::string& token,
               "(config client_name=%s) uid=%s",
               hdrs["X-BBL-Client-Name"].c_str(), hdrs["X-BBL-OS-Type"].c_str(),
               obn::config::current().client_name.c_str(), user_id.c_str());
-    OBN_DEBUG("cloud_print: create_task PoP hdrs %s",
-              obn::signing::add_pop_headers(hdrs) ? "attached" : "unavailable");
+    // Outside the log macro: OBN_DEBUG does not evaluate its arguments below
+    // the debug level, and /my/task answers 403 without the PoP pair.
+    const bool pop = obn::signing::add_pop_headers(hdrs);
+    OBN_DEBUG("cloud_print: create_task PoP hdrs %s", pop ? "attached" : "unavailable");
     req.headers   = std::move(hdrs);
     req.body      = body;
     req.timeout_s = 60;
@@ -748,8 +750,10 @@ int create_task(const std::string& api, const std::string& token,
     // the printer to fetch the uploaded content. Swallowing its failure led to
     // silent breakage (the job would proceed with task_id=0 and then stall on
     // the printer with "failed to download"), so surface it instead.
-    // The most common cause of a 403 here is X-BBL-Client-Name != "BambuStudio"
-    // (see config::client_name) or an X-BBL-OS-Type / uploader-OS mismatch.
+    // A 403 here means X-BBL-Client-Name != "BambuStudio" (see
+    // config::client_name), no PoP pair, or X-BBL-OS-Type does not match the
+    // app leaf's platform — report the host OS honestly, so a cross-platform
+    // leaf needs config::os_override (see bbl_headers, research/06.06).
     // Note: this path is only reached for cloud prints (bambu_network_start_print)
     // and "local print with record" (start_local_print_with_record); block_cloud
     // stops run_cloud_print_job before we ever get here, and pure LAN printing

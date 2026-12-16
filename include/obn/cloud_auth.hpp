@@ -60,15 +60,30 @@ struct ProfileResult {
 std::string api_host(const std::string& region);
 std::string web_host(const std::string& region);
 
-// Compile-time OS identity for X-BBL-OS-Type ("windows" / "macos" / "linux").
+// Compile-time OS identity of the host ("windows" / "macos" / "linux"). This
+// is what X-BBL-OS-Type reports unless config::os_override overrides it. The
+// cloud binds the app leaf to a platform: POST /my/task and POST /user/ttcode
+// accept the PoP only when X-BBL-OS-Type matches the leaf's platform, so a
+// cross-platform leaf needs os_override (research/06.06-cloud-rest.md,
+// research/10.02-secrets.md).
 const char* os_type();
 
-// Shared X-BBL headers captured from the stock plugin. Cloudflare in front of
-// api.bambulab.com is lenient about most X-BBL fields, but POST /my/task and
-// POST /iot-service/api/user/ttcode enforce two by VALUE: X-BBL-Client-Name
-// (must be "BambuStudio"; see config::client_name) and X-BBL-OS-Type (for
-// /my/task it must match the OS the content was uploaded from). Both endpoints
-// also need the PoP headers from obn::signing::add_pop_headers().
+// Real OS version string of the host, best-effort and purely informational
+// (X-BBL-OS-Version is not checked by the cloud). Empty if it cannot be read.
+std::string os_version();
+
+// X-BBL-Executable-info value. Always {"verify_result":"0"}: the cloud accepts
+// a verify_result that is a non-negative integer string and ignores every other
+// field as long as no non-stock serial_number is present, so sending no
+// serial_number is accepted on every leaf and platform
+// (research/06.06-cloud-rest.md#x-bbl-executable-info).
+const char* executable_info();
+
+// Shared X-BBL headers captured from the stock plugin. Most endpoints ignore
+// them, but POST /my/task and POST /iot-service/api/user/ttcode enforce
+// X-BBL-Client-Name (must be "BambuStudio"; see config::client_name), and
+// accept the PoP from obn::signing::add_pop_headers() only when X-BBL-OS-Type
+// matches the app leaf's platform (config::os_override overrides it).
 std::map<std::string, std::string> bbl_headers(const std::string& access_token,
                                                const std::string& user_id);
 

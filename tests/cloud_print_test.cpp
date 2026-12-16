@@ -4,6 +4,7 @@
 // obn::cloud_print::test_ams_mapping2 / test_build_task_body.
 
 #include "obn/bambu_networking.hpp"
+#include "obn/cloud_auth.hpp"
 #include "obn/json_lite.hpp"
 #include "obn/print_job.hpp"
 
@@ -820,6 +821,26 @@ static void test_md5_file_hex_upper_matches_stock_style()
 // main
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// X-BBL-Executable-info (research/06.06-cloud-rest.md)
+// ---------------------------------------------------------------------------
+
+static void test_executable_info_passes_cloud_check()
+{
+    // One value for every leaf and platform: verify_result is a non-negative
+    // integer string and there is no serial_number, which the cloud accepts
+    // without binding us to any vendor code-signing certificate.
+    auto v = obn::json::parse(obn::cloud::executable_info());
+    CHECK(v);
+    if (!v) return;
+    CHECK(v->find("verify_result").is_string());
+    CHECK(v->find("verify_result").as_string() == "0");
+    // No serial_number: the only serial the cloud would accept is the stock
+    // one, and we deliberately hardcode nothing vendor-specific.
+    CHECK(!v->find("serial_number").is_string());
+}
+
+
 int main()
 {
     test_ams_mapping2_sentinel_from_flat();
@@ -854,6 +875,8 @@ int main()
     test_task_body_matches_stock_capture_minimal();
 #endif
     test_task_body_is_valid_json();
+
+    test_executable_info_passes_cloud_check();
 
     test_lan_project_file_is_plaintext();
     test_cloud_project_file_builder_also_plaintext();

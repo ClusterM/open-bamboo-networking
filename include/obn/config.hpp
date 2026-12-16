@@ -114,6 +114,15 @@ struct Settings {
     // stock client identity.
     std::string client_name;
 
+    // Overrides X-BBL-OS-Type / X-BBL-Agent-OS-Type on cloud API calls. Empty
+    // = report the host OS honestly ("windows" / "linux" / "macos"). The cloud
+    // binds the app leaf to a platform and rejects the PoP on POST /my/task and
+    // POST /user/ttcode when X-BBL-OS-Type does not match, so set this to the
+    // leaf's platform when using a cross-platform leaf (e.g. "windows" with a
+    // Windows leaf on Linux). Any string is sent verbatim; correctness is the
+    // user's responsibility. Does not affect X-BBL-OS-Version.
+    std::string os_override;
+
     // BambuSource logging — propagated to libBambuSource via obn.env
     std::string bambusource_log_level;
     std::string bambusource_log_stderr;

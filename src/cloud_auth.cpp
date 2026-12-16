@@ -8,6 +8,15 @@
 #include <map>
 #include <sstream>
 
+#if defined(_WIN32)
+#  include <windows.h>
+#elif defined(__APPLE__)
+#  include <sys/sysctl.h>
+#  include <sys/utsname.h>
+#else
+#  include <sys/utsname.h>
+#endif
+
 namespace obn::cloud {
 
 namespace {
@@ -66,8 +75,6 @@ std::string web_host(const std::string& region)
 
 const char* os_type()
 {
-    // POST /my/task rejects an OS mismatch with the uploader with HTTP 403,
-    // so this must reflect the real platform.
 #if defined(_WIN32)
     return "windows";
 #elif defined(__APPLE__)
@@ -77,21 +84,75 @@ const char* os_type()
 #endif
 }
 
+std::string os_version()
+{
+#if defined(_WIN32)
+    // GetVersionEx lies on manifested processes; RtlGetVersion from ntdll
+    // reports the true build. Resolve it dynamically to avoid an ntdll link.
+    OSVERSIONINFOEXW vi{};
+    vi.dwOSVersionInfoSize = sizeof(vi);
+    using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOEXW*);
+    if (HMODULE nt = ::GetModuleHandleW(L"ntdll.dll")) {
+        auto fn = reinterpret_cast<RtlGetVersionFn>(
+            reinterpret_cast<void*>(::GetProcAddress(nt, "RtlGetVersion")));
+        if (fn && fn(&vi) == 0) {
+            std::ostringstream os;
+            os << vi.dwMajorVersion << '.' << vi.dwMinorVersion << '.'
+               << vi.dwBuildNumber;
+            return os.str();
+        }
+    }
+    return {};
+#elif defined(__APPLE__)
+    // Product version ("14.5"), falling back to the Darwin kernel release.
+    char buf[64] = {0};
+    size_t len = sizeof(buf);
+    if (::sysctlbyname("kern.osproductversion", buf, &len, nullptr, 0) == 0
+        && buf[0])
+        return std::string(buf);
+    struct utsname u{};
+    if (::uname(&u) == 0) return std::string(u.release);
+    return {};
+#else
+    struct utsname u{};
+    if (::uname(&u) == 0) return std::string(u.release);
+    return {};
+#endif
+}
+
+const char* executable_info()
+{
+    // The cloud accepts a verify_result that is a non-negative integer string
+    // and rejects a serial_number that is not the stock one, so the minimal
+    // value that passes on every leaf and platform is a bare verify_result
+    // with no serial_number. We send nothing vendor-specific: no code-signing
+    // serial, dates or subject (research/06.06-cloud-rest.md#x-bbl-executable-info).
+    return R"({"verify_result":"0"})";
+}
+
 std::map<std::string, std::string> bbl_headers(const std::string& access_token,
                                                const std::string& user_id)
 {
-    const auto& cfg_client_name = obn::config::current().client_name;
+    const auto& cfg = obn::config::current();
+    // X-BBL-OS-Type must match the app leaf's platform or the cloud rejects the
+    // PoP. By default we report the host OS honestly; os_override lets a user
+    // force a value to match a cross-platform leaf (their responsibility).
+    const std::string platform = cfg.os_override.empty() ? std::string{os_type()}
+                                                         : cfg.os_override;
+    const std::string version = os_version();
     std::map<std::string, std::string> h;
     h["Authorization"]        = "Bearer " + access_token;
     h["Content-Type"]         = "application/json";
     h["Accept"]               = "application/json";
-    h["X-BBL-Client-Name"]    = cfg_client_name.empty() ? std::string{"OpenBambooNetworking"}
-                                                        : cfg_client_name;
+    h["X-BBL-Client-Name"]    = cfg.client_name.empty() ? std::string{"OpenBambooNetworking"}
+                                                        : cfg.client_name;
     h["X-BBL-Client-Type"]    = "slicer";
-    h["X-BBL-OS-Type"]        = os_type();
-    h["X-BBL-Agent-OS-Type"]  = os_type();
+    h["X-BBL-OS-Type"]        = platform;
+    h["X-BBL-Agent-OS-Type"]  = platform;
+    if (!version.empty())
+        h["X-BBL-OS-Version"] = version;
     h["X-BBL-Language"]       = "en-US";
-    h["X-BBL-Executable-info"]= "{}";
+    h["X-BBL-Executable-info"]= executable_info();
     if (!user_id.empty())
         h["X-BBL-Client-ID"] = "slicer:" + user_id + ":obn0";
     return h;

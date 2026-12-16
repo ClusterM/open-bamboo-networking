@@ -220,6 +220,17 @@ slicer_crl_pem =
 
 client_name = OpenBambooNetworking
 
+# Operating system this plugin reports on cloud API calls (X-BBL-OS-Type).
+# Empty = report the real OS of this machine. Bambu's cloud ties your app
+# certificate to a platform and refuses cloud printing (HTTP 403) when the
+# reported OS does not match the certificate's platform. If your slicer_cert
+# / slicer_key come from a different OS than this machine (for example a
+# Windows certificate used on Linux), set this to that certificate's platform
+# ("windows", "linux" or "macos"). Whatever you put here is sent as-is and is
+# your responsibility.
+
+os_override =
+
 # How a print is sent when the slicer wants to use the cloud / "print
 # with record" path (typical for a printer that is linked to your
 # Bambu account). This does not change pure LAN-only printers.

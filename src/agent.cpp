@@ -1787,8 +1787,9 @@ std::string Agent::remote_camera_url(const std::string& dev_id)
         return {};
     }
     // /user/ttcode answers 403 (code 8) unless X-BBL-Client-Name is
-    // "BambuStudio", X-BBL-OS-Type is present and the PoP pair is attached
-    // (research/06.06).
+    // "BambuStudio" and the PoP pair is attached. The cloud also binds the app
+    // leaf to a platform, so X-BBL-OS-Type (from bbl_headers; honest host OS or
+    // config::os_override) must match the leaf's platform (research/06.06).
     auto hdrs = obn::cloud::bbl_headers(session.access_token, session.user_id);
     if (!obn::signing::add_pop_headers(hdrs)) {
         OBN_WARN("camera_url(remote): no slicer cert/key; /user/ttcode needs PoP, not minting");

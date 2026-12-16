@@ -546,6 +546,7 @@ Spaces around `=` are optional.
 | `slicer_key_pem` | *(empty)* | (new in v2.0.0) Path to the slicer private key (PEM) used to sign print commands. Empty = look for `slicer_key.pem` in the config directory. |
 | `slicer_crl_pem` | *(empty)* | (new in v2.0.0) Path to the certificate revocation list (PEM). Empty = look for `slicer_crl.pem` in the config directory. |
 | `client_name` | `OpenBambooNetworking` | (new in v2.0.0) Name the plugin presents to Bambu's cloud. Cloud printing only accepts the stock name `BambuStudio`; leave the default and it is refused. Set to `BambuStudio` for cloud mode. |
+| `os_override` | *(empty)* | Operating system reported to Bambu's cloud (`X-BBL-OS-Type`). Empty = report this machine's real OS. Bambu ties your app certificate to a platform and refuses cloud printing (HTTP 403) when the reported OS does not match the certificate's platform. If your `slicer_cert.pem` / `slicer_key.pem` come from a different OS than this machine (e.g. a Windows certificate used on Linux), set this to that certificate's platform: `windows`, `linux` or `macos`. The value is sent as-is and is your responsibility. |
 
 **These credential files are private and are not shipped with this project;
 you must obtain them yourself and are responsible for complying with the
