@@ -3,6 +3,14 @@
 Guide for AI coding agents working in this repository. Read it before changing
 code or documentation.
 
+**Keep this file current.** Agents may edit `AGENTS.md` themselves whenever
+they learn something about the project that the next agent would need: a new
+tool, a changed build or test step, a new trap with the stock plugin, a moved
+document, a convention the user stated. Fix or remove statements here that turn
+out to be wrong or obsolete in the same change. Keep it a guide for agents: put
+protocol facts in `research/` and implementation status in `STATUS.md`, and
+link to them instead of copying. Mention the edit to the user in chat.
+
 ## Project
 
 Open Bamboo Networking (OBN) is an open-source drop-in replacement for the
