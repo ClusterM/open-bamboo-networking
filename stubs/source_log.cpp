@@ -14,6 +14,10 @@
 #include <ctime>
 #include <string>
 
+#if defined(__ANDROID__)
+#  include <android/log.h>
+#endif
+
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
@@ -229,6 +233,12 @@ static FILE* open_default_log_file()
         if (FILE* f = open_log_file((dd + "\\obn-bambusource.log").c_str()))
             return f;
     }
+#elif defined(__ANDROID__)
+    // No HOME or /tmp for apps; the main plugin publishes its config dir.
+    if (const char* cfg = obn::lan_tls::env_var_get(obn::lan_tls::kEnvConfigDir)) {
+        std::string p = std::string(cfg) + "/obn-bambusource.log";
+        if (FILE* f = open_log_file(p.c_str())) return f;
+    }
 #else
     if (const char* xdg = std::getenv("XDG_STATE_HOME")) {
         std::string p = std::string(xdg) + "/bambu-studio/obn-bambusource.log";
@@ -288,8 +298,15 @@ static void emit_line(LogLevel lvl, const char* buf)
 
     if (FILE* fp = mirror_log_fp())
         std::fprintf(fp, "%s [%s] [%ld] %s\n", ts, level_tag(lvl), tid, buf);
+#if defined(__ANDROID__)
+    // An app's stderr goes nowhere; logcat takes its place. TRACE can carry
+    // camera credentials, so it stays out of the system log.
+    if (lvl != LL_TRACE && echo_stderr_enabled())
+        __android_log_write(ANDROID_LOG_VERBOSE + lvl, "obn-bs", buf);
+#else
     if (echo_stderr_enabled())
         std::fprintf(stderr, "[obn-bs] %s [%s] [%ld] %s\n", ts, level_tag(lvl), tid, buf);
+#endif
 }
 
 static void vlog(LogLevel lvl, Logger logger, void* ctx, const char* fmt, va_list ap)

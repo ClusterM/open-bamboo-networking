@@ -8,7 +8,10 @@
 #include <mutex>
 #include <set>
 
-#if defined(__linux__)
+// Android builds embed a static OpenSSL with hidden symbols (see
+// CMakeLists.txt), so there is nothing a host copy could interpose.
+#if defined(__linux__) && !defined(__ANDROID__)
+#  define OBN_PROBE_INTERPOSITION 1
 #  include <dlfcn.h>
 #endif
 
@@ -16,7 +19,7 @@ namespace obn::openssl_host_check {
 
 namespace {
 
-#if defined(__linux__)
+#if defined(OBN_PROBE_INTERPOSITION)
 // Looked up by name rather than by address-of so that symbols missing from
 // the OpenSSL we compiled against (or from an interposed older copy) are
 // simply skipped. EVP_PKEY_new is the one that crashed in #110; the 3.x-only
@@ -77,7 +80,7 @@ Report inspect()
 {
     Report r;
     r.runtime_version = ::OpenSSL_version_num();
-#if defined(__linux__)
+#if defined(OBN_PROBE_INTERPOSITION)
     r.libcrypto = resolve_group(kCryptoProbes, r);
     r.libssl    = resolve_group(kSslProbes, r);
     if ((r.runtime_version >> 28) != (OPENSSL_VERSION_NUMBER >> 28))

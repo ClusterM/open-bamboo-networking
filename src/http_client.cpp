@@ -1,6 +1,9 @@
 #include "obn/http_client.hpp"
 
 #include "obn/log.hpp"
+#if defined(__ANDROID__)
+#  include "obn/cloud_ca_bundle.hpp"
+#endif
 
 #include <curl/curl.h>
 
@@ -192,6 +195,15 @@ Response perform(const Request& req)
     } else if (!req.ca_file.empty()) {
         curl_easy_setopt(curl, CURLOPT_CAINFO, req.ca_file.c_str());
     }
+#if defined(__ANDROID__)
+    else {
+        // libcurl has no default CA path on Android; use the compiled-in bundle.
+        curl_blob ca{const_cast<char*>(obn::tls::kCloudCaBundlePem),
+                     std::strlen(obn::tls::kCloudCaBundlePem),
+                     CURL_BLOB_NOCOPY};
+        curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &ca);
+    }
+#endif
 
 #if defined(_WIN32) && defined(CURLSSLOPT_NO_REVOKE)
     // Schannel checks certificate revocation (CRL/OCSP) online during every

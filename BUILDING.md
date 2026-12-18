@@ -17,6 +17,7 @@ platform / ABI we do not ship binaries for.
   - [Windows](#windows)
     - [Prerequisites](#prerequisites-windows)
     - [Windows: configure, build and install](#windows-configure-build-and-install)
+  - [Android](#android)
 - [Manual installation](#manual-installation)
 
 ## How to build
@@ -223,6 +224,56 @@ cmake --install build --config Release
 ```
 
 `cmake --install` runs the automated install. For the manual steps (copy paths, conf keys), see [Manual installation](#manual-installation) below.
+
+### Android
+
+For Android ports of the slicer, cross compiled with the NDK. There is no
+system OpenSSL or libcurl for apps, so both are linked in statically, as on
+macOS, together with the NDK's `libz.a`, and all are kept out of the dynamic
+symbol table: the libraries need only platform libraries plus the
+`libc++_shared.so` the app already ships. The
+plugin must use the same `ANDROID_STL` as the app, because the ABI passes
+`std::string` and friends across the boundary. `./configure` is not used;
+call CMake directly.
+
+Build a static OpenSSL 3 for the target first (the NDK toolchain must be on
+`PATH`):
+
+```sh
+export ANDROID_NDK_ROOT=/path/to/ndk
+export PATH=$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH
+./Configure android-arm64 -D__ANDROID_API__=28 no-shared no-module no-engine \
+    --prefix=$HOME/obn-deps/arm64-v8a --libdir=lib
+make build_libs && make install_dev
+```
+
+Then configure and build the plugin against it:
+
+```sh
+cmake -S . -B build-android -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake \
+    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_shared \
+    -DCMAKE_FIND_ROOT_PATH=$HOME/obn-deps/arm64-v8a \
+    -DOPENSSL_ROOT_DIR=$HOME/obn-deps/arm64-v8a \
+    -DOBN_VERSION=02.08.04.99 -DOBN_CLIENT_TYPE=orca_slicer \
+    -DOBN_PATCH_CLIENT_CONF=OFF
+cmake --build build-android
+```
+
+Install by hand: put the three libraries where the app loads its network
+plugin from (renamed for Orca as described in
+[Manual installation](#manual-installation)). At run time:
+
+- The root CA bundle is compiled in, as on Windows; the Android system
+  store is not in a format OpenSSL can read.
+- Temporary files and the BambuSource log go to `TMPDIR` if the app sets it,
+  otherwise to the config dir passed to `bambu_network_set_config_dir`.
+- Log lines that would go to stderr go to logcat, tagged `obn` and
+  `obn-bs`.
+- Printer discovery listens for SSDP broadcast and multicast on UDP 2021;
+  the app should hold a Wi-Fi `MulticastLock` while discovery runs, or many
+  devices filter those packets. That takes the
+  `CHANGE_WIFI_MULTICAST_STATE` permission, besides `INTERNET`.
 
 ## Manual installation
 
