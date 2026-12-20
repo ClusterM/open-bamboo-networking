@@ -50,7 +50,7 @@ OBN_ABI int bambu_network_send_message_to_printer(void* agent,
               obn::log::redact(json_str, 200).c_str());
     auto* a = as_agent(agent);
     if (!a) return BAMBU_NETWORK_ERR_INVALID_HANDLE;
-    int rc = a->send_message_to_printer(dev_id, json_str, qos);
+    int rc = a->send_message_to_printer(dev_id, json_str);
     if (rc != BAMBU_NETWORK_SUCCESS)
         OBN_WARN("send_message_to_printer dev=%s -> rc=%d", dev_id.c_str(), rc);
     return rc;

@@ -1534,8 +1534,7 @@ void Agent::rescue_cloud_liveview(const std::string& dev_id,
     }).detach();
 }
 int Agent::send_message_to_printer(const std::string& dev_id,
-                                   const std::string& json_str,
-                                   int                qos)
+                                   const std::string& json_str)
 {
     // Signed print commands: a secured printer verifies the signature against
     // the app cert it installed *this session*. Publishing a signature before
@@ -1563,7 +1562,7 @@ int Agent::send_message_to_printer(const std::string& dev_id,
     if (sign)
         OBN_DEBUG("SIGNED-ENVELOPE dev=%s bytes=%zu json=%s",
                   dev_id.c_str(), signed_json.size(), signed_json.c_str());
-    return session->publish_json(signed_json, qos);
+    return session->publish_json(signed_json);
 }
 
 bool Agent::wait_for_app_cert(const std::string&        dev_id,
@@ -1632,7 +1631,7 @@ int Agent::send_message(const std::string& dev_id,
     }
 
     if (have_lan) {
-        int rc = send_message_to_printer(dev_id, json_str, qos);
+        int rc = send_message_to_printer(dev_id, json_str);
         if (rc == BAMBU_NETWORK_SUCCESS) return rc;
         OBN_WARN("send_message: LAN publish failed rc=%d for %s; trying cloud",
                  rc, dev_id.c_str());
