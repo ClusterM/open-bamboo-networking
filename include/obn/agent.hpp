@@ -49,7 +49,7 @@ public:
     // succeeds. Returns a BAMBU_NETWORK_ERR_* code.
     int start(ConnectedCb on_connected, MessageCb on_message);
 
-    int publish_json(const std::string& json_str, int qos);
+    int publish_json(const std::string& json_str);
     int disconnect();
 
     const std::string& dev_id() const { return dev_id_; }
@@ -141,8 +141,7 @@ public:
     int  disconnect_printer();
     // LAN-only publish (used by the ABI send_message_to_printer entry point).
     int  send_message_to_printer(const std::string& dev_id,
-                                 const std::string& json_str,
-                                 int                qos);
+                                 const std::string& json_str);
     // Preferred publish path for all MQTT commands to a printer: try the LAN
     // session when one is up for `dev_id` and the publish succeeds; otherwise
     // fall back to cloud MQTT (unless block_cloud). Matches Studio's

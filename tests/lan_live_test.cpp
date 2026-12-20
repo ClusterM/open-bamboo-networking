@@ -111,7 +111,7 @@ int main()
     // payload Studio uses (see ../research/INDEX.md / OpenBambuAPI/mqtt.md).
     const std::string pushall =
         R"({"pushing":{"sequence_id":"0","command":"pushall"}})";
-    rc = agent.send_message_to_printer(serial, pushall, /*qos=*/0);
+    rc = agent.send_message_to_printer(serial, pushall);
     if (rc != BAMBU_NETWORK_SUCCESS) {
         std::fprintf(stderr, "send_message_to_printer failed rc=%d\n", rc);
         agent.disconnect_printer();
