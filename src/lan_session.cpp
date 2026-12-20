@@ -199,11 +199,12 @@ std::shared_ptr<mqtt::Client> LanSession::client_snapshot_() const
     return client_;
 }
 
-int LanSession::publish_json(const std::string& json_str, int qos)
+int LanSession::publish_json(const std::string& json_str)
 {
     auto client = client_snapshot_();
     if (!client) return BAMBU_NETWORK_ERR_INVALID_HANDLE;
-    int rc = client->publish(request_topic_(), json_str, qos, /*retain=*/false);
+    // Clamp to QoS 0: LAN brokers omit PUBACK, so QoS 1 commands replay on reconnect (#174).
+    int rc = client->publish(request_topic_(), json_str, /*qos=*/0, /*retain=*/false);
     return rc == MOSQ_ERR_SUCCESS ? BAMBU_NETWORK_SUCCESS : BAMBU_NETWORK_ERR_SEND_MSG_FAILED;
 }
 
