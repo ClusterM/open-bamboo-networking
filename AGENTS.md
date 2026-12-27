@@ -325,5 +325,7 @@ credentials, see [Working rules](#working-rules).
 - **Hardware.** The runner and the `:6000` tools act on a real printer. Use
   only a printer the user named. Prefer a dry run: `--action sdcard_print`
   with a `dst_file` that does not exist publishes the full `project_file` and
-  uploads nothing. Pass `--auto-stop` to anything that can start a print and
+  uploads nothing. On a secured X2D (`01.03.00.00`) that leaves the printer in
+  `FAILED` with `print_error` `0x05004002`; clear it with a signed
+  `clean_print_error`. Pass `--auto-stop` to anything that can start a print and
   confirm in the MQTT log that `gcode_state` ended idle.
