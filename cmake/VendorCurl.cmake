@@ -1,6 +1,7 @@
 # Minimal static libcurl via FetchContent for embedding into
 # libbambu_networking.dylib on macOS without a Homebrew libcurl.dylib
-# runtime dependency (issue #60).
+# runtime dependency (issue #60), and into the Android build, where there
+# is no system libcurl at all.
 #
 # Build with OpenSSL + system zlib only; disable every optional third-party
 # feature (nghttp2 / brotli / zstd / libpsl / libssh2 / idn2 / ldap) so the

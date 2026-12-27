@@ -15,6 +15,10 @@
 #include <mutex>
 #include <string>
 
+#if defined(__ANDROID__)
+#  include <android/log.h>
+#endif
+
 namespace obn::log {
 
 namespace {
@@ -256,6 +260,14 @@ void emit(Level lvl, const char* file, int line, const char* func, const char* f
     if (s.fp && s.fp != stderr)
         write_line(s.fp, false);
 
+#if defined(__ANDROID__)
+    // An app's stderr goes nowhere; logcat takes its place. Our levels line
+    // up with android_LogPriority from VERBOSE on. TRACE carries raw MQTT
+    // payloads, access codes included, so it stays out of the system log.
+    if (lvl != LVL_TRACE && (s.fp == stderr || s.echo_stderr))
+        __android_log_print(ANDROID_LOG_VERBOSE + lvl, "obn", "%s:%d %s: %s",
+                            base, line, func, msg);
+#else
     // Stderr: prefix every line with [obn] so it does not visually merge
     // with Bambu Studio's own logging on the same stream.
     const bool stderr_is_only_sink = (s.fp == stderr);
@@ -264,6 +276,7 @@ void emit(Level lvl, const char* file, int line, const char* func, const char* f
     } else if (s.echo_stderr) {
         write_line(stderr, true);
     }
+#endif
 
     if (msg != small) std::free(msg);
 }

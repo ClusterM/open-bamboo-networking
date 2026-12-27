@@ -14,7 +14,8 @@
 //
 // Linux only. Windows binds DLL imports per module and macOS uses two-level
 // namespaces, so neither can be interposed this way; there inspect() only
-// reports the runtime version.
+// reports the runtime version. The same goes for Android, which links a
+// private static OpenSSL.
 
 namespace obn::openssl_host_check {
 

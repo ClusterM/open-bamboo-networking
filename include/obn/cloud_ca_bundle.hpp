@@ -11,7 +11,10 @@
 // explicitly. *.bambulab.com serves a normal, publicly-trusted
 // DigiCert-issued certificate -- it needs an ordinary root bundle, not
 // anything Bambu-specific -- so we ship one instead of skipping
-// verification. Built on Windows only; elsewhere the system store is used.
+// verification. Android is in the same spot: its system store is not in a
+// format OpenSSL can load, so both mosquitto and libcurl use this bundle
+// there. Built on Windows and Android only; elsewhere the system store is
+// used.
 
 #include <string>
 
