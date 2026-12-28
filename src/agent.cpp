@@ -1323,6 +1323,9 @@ void Agent::harvest_developer_mode(const std::string& dev_id,
     // latched: the on-printer toggle can flip mid-session, and every frame
     // that carries fun reflects the current state.
     const bool dev_on = ((bits >> 29) & 1ULL) == 0;
+    // print.fun bit 31: Studio's is_support_brtc, its test for the :6000
+    // file service (research/12.01-status.md). Set on X1C, P2S, H2*, X2D.
+    const bool tunnel = ((bits >> 31) & 1ULL) != 0;
 
     std::lock_guard<std::mutex> lk(mu_);
     auto it = dev_mode_on_by_dev_.find(dev_id);
@@ -1332,6 +1335,19 @@ void Agent::harvest_developer_mode(const std::string& dev_id,
         OBN_INFO("dev=%s Developer Mode %s (print.fun bit29 %s)",
                  dev_id.c_str(), dev_on ? "on" : "off (secured)",
                  dev_on ? "clear" : "set");
+    auto tt = tunnel_by_dev_.find(dev_id);
+    if (tt == tunnel_by_dev_.end() || tt->second != tunnel)
+        OBN_INFO("dev=%s :6000 file service %s (print.fun bit31 %s)",
+                 dev_id.c_str(), tunnel ? "reported" : "not reported",
+                 tunnel ? "set" : "clear");
+    tunnel_by_dev_[dev_id] = tunnel;
+}
+
+bool Agent::reports_file_tunnel(const std::string& dev_id) const
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    auto it = tunnel_by_dev_.find(dev_id);
+    return it != tunnel_by_dev_.end() && it->second;
 }
 
 obn::signing::DevMode Agent::developer_mode_state(const std::string& dev_id) const
@@ -1996,7 +2012,7 @@ void Agent::notify_local_message(const std::string& dev_id, const std::string& j
     // Cover-cache trigger — LAN-only. rewrite_print_ids swapped the
     // printer's "0" ids for a synthetic "lan-<fnv>" that Studio will
     // send to get_subtask_info; we publish that mapping and pull the
-    // PNG from `/cache/<subtask_name>.gcode.3mf` over :6000.
+    // PNG from `<subtask_name>.gcode.3mf` on the printer (cover_cache).
     // Cloud / "print with record" jobs already carry a real task id
     // and an S3 cover on the iot-service record — do not intercept
     // those with a localhost URL.
@@ -2019,8 +2035,15 @@ void Agent::notify_local_message(const std::string& dev_id, const std::string& j
 
         std::string host, user, pass;
         bool        new_job = false;
+        cover_cache::Sources sources;
         {
             std::lock_guard<std::mutex> lk(mu_);
+            // :6000 only where the printer reports the file service; on
+            // A1 / P1 that port is the camera (#156). No fun yet, or none
+            // at all (P1S in Developer Mode): FTPS only.
+            auto tt = tunnel_by_dev_.find(dev_id);
+            sources.tunnel_known = tt != tunnel_by_dev_.end();
+            sources.tunnel       = sources.tunnel_known && tt->second;
             if (lan_session_) {
                 host = lan_session_->dev_ip();
                 user = lan_session_->username();
@@ -2062,8 +2085,11 @@ void Agent::notify_local_message(const std::string& dev_id, const std::string& j
                      host.empty() ? "; no LAN session, no cover fetch" : "");
         }
         if (!host.empty()) {
+            sources.ftp_tls = obn::print_params_get_use_ssl_for_ftp();
+            sources.ca_file = bambu_ca_bundle_path();
             cover_cache::ensure(host, dev_id, user, pass,
-                                subtask_name, plate_idx, cover_version);
+                                subtask_name, plate_idx, cover_version,
+                                sources);
         }
     }
 

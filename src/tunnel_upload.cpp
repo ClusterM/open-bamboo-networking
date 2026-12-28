@@ -1144,7 +1144,17 @@ int Connection::connect(const ConnectParams& p, std::string* err_out)
     OBN_INFO("tunnel_upload: dialing tls://%s:%d", p.dev_ip.c_str(), p.port);
 
     const char* serial = tls_serial_for(p);
-    if (obn::tls::dial_tls(p.dev_ip, p.port, /*timeout_ms=*/5000,
+    const auto  t0     = std::chrono::steady_clock::now();
+    const bool  capped = p.handshake_deadline_ms > 0;
+    // Time left of the deadline, at most `step_ms`; 0 once it has passed.
+    const auto budget = [&](int step_ms) {
+        if (!capped) return step_ms;
+        const auto used = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - t0).count();
+        const long long left = p.handshake_deadline_ms - used;
+        return left <= 0 ? 0 : static_cast<int>(std::min<long long>(left, step_ms));
+    };
+    if (obn::tls::dial_tls(p.dev_ip, p.port, /*timeout_ms=*/budget(5000),
                            &impl_->fd, &impl_->ssl, serial) != 0) {
         const char* err = obn::tls::last_error();
         const std::string msg = err && *err ? err : "TLS dial failed";
@@ -1156,8 +1166,10 @@ int Connection::connect(const ConnectParams& p, std::string* err_out)
         static_cast<std::uint32_t>(std::rand()));
 
     const auto cfg = session_cfg(p);
-    obn::tls::set_socket_io_timeout(impl_->fd, 3000);
     for (int attempt = 0; attempt < 64; ++attempt) {
+        const int step_ms = budget(3000);
+        if (step_ms <= 0) break;
+        obn::tls::set_socket_io_timeout(impl_->fd, step_ms);
         const int hs = impl_->session->handshake_step(impl_->ssl, cfg, &impl_->io_mu);
         if (hs == 0) {
             obn::tls::clear_socket_io_timeout(impl_->fd);
@@ -1169,7 +1181,10 @@ int Connection::connect(const ConnectParams& p, std::string* err_out)
     }
     obn::tls::clear_socket_io_timeout(impl_->fd);
     disconnect();
-    const std::string msg = "BambuTunnelLocal handshake failed";
+    const std::string msg = capped && budget(1) == 0
+        ? "BambuTunnelLocal handshake timed out after " +
+              std::to_string(p.handshake_deadline_ms) + " ms"
+        : "BambuTunnelLocal handshake failed";
     if (err_out) *err_out = msg;
     return -1;
 }

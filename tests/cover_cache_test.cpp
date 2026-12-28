@@ -1,7 +1,9 @@
-// Tests for the .3mf entry reader (zip_read.cpp) and the Device-tab cover
-// staged from the archive of a print this plugin starts (cover_cache.cpp).
-// Archives are built in-process with zlib; covers go to a temp
-// OBN_COVER_DIR. Nothing here needs the Agent.
+// Tests for the .3mf entry readers (zip_read.cpp), the Device-tab cover
+// staged from the archive of a print this plugin starts, and the order of
+// the printer sources behind it (cover_cache.cpp). Archives are built
+// in-process with zlib; covers go to a temp OBN_COVER_DIR; the FTP source
+// talks to a small plain-FTP server on loopback. Nothing here needs the
+// Agent.
 
 #include "obn/cover_cache.hpp"
 #include "obn/os_compat.hpp"
@@ -28,9 +30,14 @@ namespace fs = std::filesystem;
 
 namespace obn::cover_cache {
 void test_fetch(const obn::tunnel_upload::ConnectParams& cp,
+                const Sources&                           sources,
                 const std::string&                       subtask_name,
                 int                                      plate_idx,
                 const std::string&                       version);
+int  test_tunnel_dials();
+bool test_tunnel_down(const std::string& dev_id);
+bool test_missed(const std::string& subtask_name, int plate_idx,
+                 const std::string& version);
 void test_age_staged(std::chrono::seconds by);
 std::chrono::seconds test_staged_max_age();
 } // namespace obn::cover_cache
@@ -279,10 +286,13 @@ static Bytes fetch_failing(const std::string& dev_id, const std::string& name,
     cp.dev_id   = dev_id;
     cp.port     = 1;
     cp.password = "12345678";
+    obn::cover_cache::Sources src;
+    src.ftp_tls  = false;
+    src.ftp_port = 1;
     const std::string out = obn::cover_cache::path_for(name, plate, version);
     std::error_code ec;
     fs::remove(out, ec);
-    obn::cover_cache::test_fetch(cp, name, plate, version);
+    obn::cover_cache::test_fetch(cp, src, name, plate, version);
     return read_file(out);
 }
 
@@ -356,6 +366,415 @@ static void test_stage_is_per_printer_name_and_plate()
     CHECK(fetch_failing("DEV1", "Nut", 1, "6002") == png);
 }
 
+// ---------------------------------------------------------------------------
+// StreamReader: the front of an archive as a download delivers it
+// ---------------------------------------------------------------------------
+
+using obn::zip::StreamReader;
+
+// Studio's order: content types, then the plate images, then the rest.
+static std::vector<Entry> studio_stream_entries(const Bytes& plate_png,
+                                                int          plate = 1)
+{
+    std::vector<Entry> e = {
+        {"[Content_Types].xml", bytes_of(std::string(500, 'x')), 8}};
+    for (Entry& s : studio_entries(plate_png, plate)) e.push_back(s);
+    return e;
+}
+
+static StreamReader plate_reader(int plate, std::size_t max_entry = 1 << 20,
+                                 std::size_t max_total = 16 << 20)
+{
+    const std::string n = std::to_string(plate);
+    return StreamReader({"Metadata/plate_" + n + ".png",
+                         "Metadata/plate_no_light_" + n + ".png"},
+                        max_entry, max_total);
+}
+
+// Feeds `zip` in chunks of `chunk` bytes until the reader stops.
+static void feed_all(StreamReader& r, const Bytes& zip, std::size_t chunk)
+{
+    for (std::size_t off = 0; off < zip.size(); off += chunk) {
+        const std::size_t n = std::min(chunk, zip.size() - off);
+        if (!r.feed(zip.data() + off, n)) return;
+    }
+    r.feed(nullptr, 0);
+}
+
+static void test_stream_stops_after_the_plate_image()
+{
+    const Bytes png = fake_png("stream-plate");
+    const Bytes zip = make_zip(studio_stream_entries(png));
+    for (std::size_t chunk : {std::size_t{1}, std::size_t{7}, std::size_t{4096},
+                              zip.size()}) {
+        StreamReader r = plate_reader(1);
+        feed_all(r, zip, chunk);
+        Bytes out;
+        std::string name;
+        CHECK(r.best(&out, &name));
+        CHECK(out == png);
+        CHECK(name == "Metadata/plate_1.png");
+        CHECK(r.stop_reason() == "found");
+        CHECK(r.complete());
+        // Stopped before the G-code: a few KB of a 200 KB+ archive.
+        if (chunk < zip.size()) CHECK(r.bytes_fed() < png.size() + 2048 + chunk);
+    }
+}
+
+static void test_stream_falls_back_to_the_unlit_image()
+{
+    const Bytes nl = fake_png("stream-nolight");
+    const Bytes zip = make_zip({
+        {"[Content_Types].xml", bytes_of(std::string(300, 'x')), 8},
+        {"Metadata/plate_1.png", fake_png("other-plate")},
+        {"Metadata/plate_no_light_2.png", nl},
+        {"Metadata/plate_2.gcode", bytes_of(std::string(50000, 'G')), 8},
+    });
+    StreamReader r = plate_reader(2);
+    feed_all(r, zip, 1000);
+    Bytes out;
+    std::string name;
+    CHECK(r.best(&out, &name));
+    CHECK(out == nl);
+    CHECK(name == "Metadata/plate_no_light_2.png");
+    CHECK(r.stop_reason() == "end of entries");
+    CHECK(r.complete());
+}
+
+static void test_stream_never_takes_another_plate()
+{
+    const Bytes zip = make_zip(studio_stream_entries(fake_png("p1"), 1));
+    StreamReader r = plate_reader(2);
+    feed_all(r, zip, 512);
+    CHECK(!r.best(nullptr));
+    CHECK(r.stop_reason() == "end of entries");
+    CHECK(r.complete());
+}
+
+static void test_stream_reads_entries_with_sizes_in_the_header()
+{
+    Entry content{"[Content_Types].xml", bytes_of(std::string(400, 'c')), 8};
+    content.descriptor = false;
+    Entry png{"Metadata/plate_1.png", fake_png("sized")};
+    png.descriptor = false;
+    Entry deflated_png{"Metadata/plate_3.png", fake_png("sized3"), 8};
+    deflated_png.descriptor = false;
+    const Bytes zip = make_zip({content, png, deflated_png});
+
+    StreamReader r1 = plate_reader(1);
+    feed_all(r1, zip, 333);
+    Bytes out;
+    CHECK(r1.best(&out));
+    CHECK(out == png.data);
+
+    StreamReader r3 = plate_reader(3);
+    feed_all(r3, zip, 333);
+    CHECK(r3.best(&out));
+    CHECK(out == deflated_png.data);
+}
+
+// Image bytes that contain a descriptor signature with the wrong CRC.
+static void test_stream_ignores_descriptor_lookalikes()
+{
+    Bytes png = fake_png("lookalike", 2000);
+    const std::uint8_t fake[] = {'P', 'K', 7, 8, 1, 2, 3, 4, 0x20, 3, 0, 0,
+                                 0x20, 3, 0, 0};
+    std::copy(std::begin(fake), std::end(fake), png.begin() + 800);
+    const Bytes zip = make_zip(studio_stream_entries(png));
+    StreamReader r = plate_reader(1);
+    feed_all(r, zip, 64);
+    Bytes out;
+    CHECK(r.best(&out));
+    CHECK(out == png);
+}
+
+static void test_stream_stops_on_bad_input()
+{
+    const Bytes png = fake_png("bad");
+
+    // Deflated entry whose descriptor CRC is wrong.
+    {
+        const Bytes zip = make_zip({
+            {"[Content_Types].xml", bytes_of(std::string(300, 'x')), 8, true, 0, true},
+            {"Metadata/plate_1.png", png}});
+        StreamReader r = plate_reader(1);
+        feed_all(r, zip, 100);
+        CHECK(!r.best(nullptr));
+        CHECK(r.stop_reason() == "crc mismatch");
+        CHECK(!r.complete());
+    }
+    // Stored image whose CRC is wrong: its end is never found.
+    {
+        const Bytes zip = make_zip({{"Metadata/plate_1.png", png, 0, true, 0, true}});
+        StreamReader r = plate_reader(1, /*max_entry=*/png.size() + 64);
+        feed_all(r, zip, 100);
+        CHECK(!r.best(nullptr));
+        CHECK(!r.complete());
+    }
+    // Download cap.
+    {
+        Bytes noise(300000);
+        std::uint32_t x = 12345;
+        for (auto& b : noise) { x = x * 1103515245u + 12345u; b = static_cast<std::uint8_t>(x >> 24); }
+        const Bytes zip = make_zip({{"Metadata/plate_1.gcode", noise, 8},
+                                    {"Metadata/plate_1.png", png}});
+        StreamReader r = plate_reader(1, 1 << 20, /*max_total=*/100000);
+        feed_all(r, zip, 4096);
+        CHECK(!r.best(nullptr));
+        CHECK(r.stop_reason() == "download limit reached");
+        CHECK(r.bytes_fed() <= 100000 + 4096);
+    }
+    // Not an archive.
+    {
+        StreamReader r = plate_reader(1);
+        const Bytes text = bytes_of("<html>not a zip</html>");
+        feed_all(r, text, text.size());
+        CHECK(r.stop_reason() == "bad local header");
+        CHECK(!r.complete());
+    }
+    // Encrypted.
+    {
+        const Bytes zip = make_zip({{"Metadata/plate_1.png", png, 0, true, 0x1}});
+        StreamReader r = plate_reader(1);
+        feed_all(r, zip, zip.size());
+        CHECK(r.stop_reason() == "encrypted entry");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Printer sources: :6000 only where reported, then FTP
+// ---------------------------------------------------------------------------
+
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <csignal>
+#include <map>
+#include <thread>
+
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0  // macOS: SIGPIPE is ignored in test_ftp_source()
+#endif
+
+// Plain FTP on loopback, enough for the client: USER/PASS/TYPE, PASV,
+// LIST <dir>, RETR <path>, QUIT. Files are given by full path.
+class FakeFtp {
+public:
+    explicit FakeFtp(std::map<std::string, Bytes> files)
+        : files_(std::move(files))
+    {
+        lfd_ = listen_any(&port_);
+        th_  = std::thread([this] { run(); });
+    }
+    ~FakeFtp()
+    {
+        stop_ = true;
+        ::shutdown(lfd_, SHUT_RDWR);
+        ::close(lfd_);
+        th_.join();
+    }
+    int port() const { return port_; }
+    int sessions() const { return sessions_; }
+
+private:
+    static int listen_any(int* port)
+    {
+        int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family      = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        ::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a));
+        ::listen(fd, 4);
+        socklen_t len = sizeof(a);
+        ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len);
+        *port = ntohs(a.sin_port);
+        return fd;
+    }
+    static void say(int fd, const std::string& s)
+    {
+        const std::string line = s + "\r\n";
+        ::send(fd, line.data(), line.size(), MSG_NOSIGNAL);
+    }
+    static bool read_line(int fd, std::string* line)
+    {
+        line->clear();
+        char c;
+        while (::recv(fd, &c, 1, 0) == 1) {
+            if (c == '\n') return true;
+            if (c != '\r') line->push_back(c);
+        }
+        return false;
+    }
+    void run()
+    {
+        while (!stop_) {
+            int c = ::accept(lfd_, nullptr, nullptr);
+            if (c < 0) return;
+            ++sessions_;
+            session(c);
+            ::close(c);
+        }
+    }
+    void session(int c)
+    {
+        say(c, "220 fake");
+        int         pasv = -1;
+        std::string line;
+        while (read_line(c, &line)) {
+            const std::string cmd = line.substr(0, line.find(' '));
+            const std::string arg =
+                line.find(' ') == std::string::npos ? "" : line.substr(line.find(' ') + 1);
+            if (cmd == "USER") say(c, "331 pass");
+            else if (cmd == "PASS") say(c, "230 in");
+            else if (cmd == "TYPE") say(c, "200 ok");
+            else if (cmd == "PASV") {
+                int p = 0;
+                pasv = listen_any(&p);
+                say(c, "227 Entering Passive Mode (127,0,0,1," +
+                           std::to_string(p >> 8) + "," + std::to_string(p & 255) + ")");
+            } else if (cmd == "LIST" || cmd == "RETR") {
+                std::string body;
+                bool        found = cmd == "LIST";
+                if (cmd == "LIST") {
+                    const std::string dir = arg == "/" ? "" : arg;
+                    for (const auto& kv : files_) {
+                        const auto slash = kv.first.rfind('/');
+                        if (kv.first.substr(0, slash) != dir) continue;
+                        body += "-rw-r--r-- 1 root root " +
+                                std::to_string(kv.second.size()) +
+                                " Jan 01 2026 " + kv.first.substr(slash + 1) + "\r\n";
+                    }
+                } else if (files_.count(arg)) {
+                    const Bytes& b = files_.at(arg);
+                    body.assign(b.begin(), b.end());
+                    found = true;
+                } else {
+                    found = false;
+                }
+                if (!found) {
+                    if (pasv >= 0) ::close(pasv);
+                    pasv = -1;
+                    say(c, "550 no such file");
+                    continue;
+                }
+                say(c, "150 data");
+                int d = ::accept(pasv, nullptr, nullptr);
+                ::close(pasv);
+                pasv = -1;
+                bool ok = true;
+                for (std::size_t off = 0; ok && off < body.size(); off += 4096) {
+                    const std::size_t n = std::min<std::size_t>(4096, body.size() - off);
+                    ok = ::send(d, body.data() + off, n, MSG_NOSIGNAL) ==
+                         static_cast<ssize_t>(n);
+                }
+                ::close(d);
+                say(c, ok ? "226 done" : "426 aborted");
+            } else if (cmd == "QUIT") {
+                say(c, "221 bye");
+                return;
+            } else {
+                say(c, "502 no");
+            }
+        }
+    }
+
+    std::map<std::string, Bytes> files_;
+    int                          lfd_  = -1;
+    int                          port_ = 0;
+    std::atomic<bool>            stop_{false};
+    std::atomic<int>             sessions_{0};
+    std::thread                  th_;
+};
+
+static Bytes fetch_with(const std::string& dev_id, const std::string& name,
+                        int plate, const std::string& version, bool tunnel,
+                        int ftp_port, bool tunnel_known = true)
+{
+    obn::tunnel_upload::ConnectParams cp;
+    cp.dev_ip   = "127.0.0.1";
+    cp.dev_id   = dev_id;
+    cp.port     = 1;  // :6000 stand-in: nothing listens
+    cp.password = "12345678";
+    obn::cover_cache::Sources src;
+    src.tunnel       = tunnel;
+    src.tunnel_known = tunnel_known;
+    src.ftp_tls      = false;
+    src.ftp_port     = ftp_port;
+    const std::string out = obn::cover_cache::path_for(name, plate, version);
+    std::error_code ec;
+    fs::remove(out, ec);
+    obn::cover_cache::test_fetch(cp, src, name, plate, version);
+    return read_file(out);
+}
+
+static void test_ftp_source()
+{
+    // A client that cuts a download short makes the server's send fail.
+    std::signal(SIGPIPE, SIG_IGN);
+    const Bytes cube = fake_png("ftp-cube"), gear2 = fake_png("ftp-gear2");
+    Bytes big_gcode(400000);
+    std::uint32_t x = 7;
+    for (auto& b : big_gcode) { x = x * 1103515245u + 12345u; b = static_cast<std::uint8_t>(x >> 24); }
+    std::vector<Entry> cube_entries = studio_stream_entries(cube);
+    cube_entries.push_back({"Metadata/plate_9.gcode", big_gcode, 8});
+    FakeFtp ftp({
+        {"/cache/Cube.gcode.3mf", make_zip(cube_entries)},
+        {"/Gear box.3mf", make_zip(studio_stream_entries(gear2, 2))},
+        {"/cache/Bare.gcode.3mf",
+         make_zip({{"3D/3dmodel.model", bytes_of(std::string(64, 'm')), 8}})},
+    });
+
+    // Without the :6000 report the printer is never dialed on it.
+    const int dials = obn::cover_cache::test_tunnel_dials();
+    CHECK(fetch_with("FTP1", "Cube", 1, "1", false, ftp.port()) == cube);
+    CHECK(obn::cover_cache::test_tunnel_dials() == dials);
+
+    // Root directory, the plain .3mf name, a name with a space.
+    CHECK(fetch_with("FTP1", "Gear box", 2, "1", false, ftp.port()) == gear2);
+
+    // Answered without an image: cached for good, not retried.
+    CHECK(fetch_with("FTP1", "Missing", 1, "1", false, ftp.port()).empty());
+    CHECK(obn::cover_cache::test_missed("Missing", 1, "1"));
+    CHECK(fetch_with("FTP1", "Bare", 1, "1", false, ftp.port()).empty());
+    CHECK(obn::cover_cache::test_missed("Bare", 1, "1"));
+    CHECK(fetch_with("FTP1", "Cube", 2, "1", false, ftp.port()).empty());
+    CHECK(obn::cover_cache::test_missed("Cube", 2, "1"));
+
+    // FTP unreachable: only the short retry delay, not a permanent miss.
+    CHECK(fetch_with("FTP1", "Cube", 1, "2", false, 1).empty());
+    CHECK(!obn::cover_cache::test_missed("Cube", 1, "2"));
+
+    // No fun seen yet: a miss is retried, :6000 may still be there.
+    CHECK(fetch_with("FTP1", "Missing", 1, "2", false, ftp.port(), false).empty());
+    CHECK(!obn::cover_cache::test_missed("Missing", 1, "2"));
+}
+
+static void test_failed_tunnel_login_is_not_retried()
+{
+    FakeFtp ftp({{"/cache/Cube.gcode.3mf",
+                  make_zip(studio_stream_entries(fake_png("tunnel-cube")))}});
+    const int dials = obn::cover_cache::test_tunnel_dials();
+    CHECK(!obn::cover_cache::test_tunnel_down("TUN1"));
+    // :6000 reported but refusing: FTP serves the same fetch.
+    CHECK(fetch_with("TUN1", "Cube", 1, "1", true, ftp.port()) ==
+          fake_png("tunnel-cube"));
+    CHECK(obn::cover_cache::test_tunnel_dials() == dials + 1);
+    CHECK(obn::cover_cache::test_tunnel_down("TUN1"));
+    // The next job on that printer does not dial :6000 again; another
+    // printer still does.
+    CHECK(fetch_with("TUN1", "Cube", 1, "2", true, ftp.port()) ==
+          fake_png("tunnel-cube"));
+    CHECK(obn::cover_cache::test_tunnel_dials() == dials + 1);
+    CHECK(fetch_with("TUN2", "Cube", 1, "1", true, ftp.port()) ==
+          fake_png("tunnel-cube"));
+    CHECK(obn::cover_cache::test_tunnel_dials() == dials + 2);
+}
+#endif // !_WIN32
+
 static void set_cover_dir(const fs::path& dir)
 {
 #ifdef _WIN32
@@ -401,12 +820,26 @@ int main()
     // Plate image selection.
     test_local_thumbnail_priority();
 
+    // Streaming reader for the FTP source.
+    test_stream_stops_after_the_plate_image();
+    test_stream_falls_back_to_the_unlit_image();
+    test_stream_never_takes_another_plate();
+    test_stream_reads_entries_with_sizes_in_the_header();
+    test_stream_ignores_descriptor_lookalikes();
+    test_stream_stops_on_bad_input();
+
     // Staged cover for prints this plugin starts.
     test_fetch_writes_the_staged_image();
     test_newer_stage_replaces_the_older_one();
     test_unstage_drops_only_that_entry();
     test_expired_stage_is_ignored();
     test_stage_is_per_printer_name_and_plate();
+
+#ifndef _WIN32
+    // Printer sources.
+    test_ftp_source();
+    test_failed_tunnel_login_is_not_retried();
+#endif
 
     // Transport: dial deadline against TEST-NET-3 (unrouted IP).
     test_dial_honors_timeout();

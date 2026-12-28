@@ -4,9 +4,11 @@
 // Device tab.
 //
 // Sources, best first: for LAN prints this plugin uploaded itself, the
-// image staged from their .3mf (stage_from_3mf); otherwise the printer's
-// copy via tunnel_upload::fetch_model_tile_thumbnail, the same
-// LIST_INFO + SUB_FILE path as Device → Storage → Model.
+// image staged from their .3mf (stage_from_3mf); then the printer's copy
+// via tunnel_upload::fetch_model_tile_thumbnail on :6000, the same
+// LIST_INFO + SUB_FILE path as Device → Storage → Model, when the printer
+// has that service; then the printer's copy over FTPS, read from the front
+// of the .3mf only as far as the plate image.
 
 #include <cstdint>
 #include <string>
@@ -44,14 +46,33 @@ void unstage(const std::string& dev_id,
              const std::string& subtask_name,
              int                plate_idx);
 
+// How a fetch may reach the printer.
+struct Sources {
+    // Try :6000 first. Only where that port runs the file service: the
+    // printer reports print.fun bit 31 (Studio's is_support_brtc). On A1 /
+    // P1 it is the camera's MJPEG port, and a connection that waits there
+    // for a file-service login takes one of the few camera slots (#156).
+    bool        tunnel = false;
+    // False while the printer has not sent fun yet (or never does): then
+    // `tunnel` is only a default, and a miss elsewhere is retried rather
+    // than kept for good, since :6000 may still turn out to be there.
+    bool        tunnel_known = true;
+    // FTPS settings, as the slicer's print path uses them: implicit TLS on
+    // 990 or plain FTP on 21, never a silent switch from one to the other.
+    bool        ftp_tls = true;
+    int         ftp_port = 0;  // 0: 990 with TLS, 21 without
+    std::string ca_file;
+};
+
 // Background fetcher: if path_for(...) is missing, spawn a thread that
-// connects on TLS :6000, reuses the file-browser wire path, writes PNG.
+// tries the sources above in order and writes the PNG.
 void ensure(const std::string& host,
             const std::string& dev_id,
             const std::string& user,
             const std::string& password,
             const std::string& subtask_name,
             int                plate_idx,
-            const std::string& version = {});
+            const std::string& version,
+            const Sources&     sources);
 
 } // namespace obn::cover_cache

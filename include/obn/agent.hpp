@@ -284,6 +284,11 @@ public:
     void notify_local_connected(int status, const std::string& dev_id, const std::string& msg);
     void notify_local_message(const std::string& dev_id, const std::string& json);
 
+    // True when the printer's last print.fun had bit 31 set (Studio's
+    // is_support_brtc): its :6000 runs the file service. False before the
+    // first fun frame and for firmware that never sends fun.
+    bool reports_file_tunnel(const std::string& dev_id) const;
+
     // Studio process_network_msg string events (e.g. "device_cert_installed")
     // go through on_message_, not on_local_message_.
     void notify_message(const std::string& dev_id, const std::string& msg);
@@ -486,7 +491,8 @@ private:
 
     // Scans a push_status frame for print.fun (a hex-string capability
     // bitmask) and records the printer's Developer Mode from bit 29 (clear =
-    // on, set = secured) into dev_mode_on_by_dev_. A frame without fun leaves
+    // on, set = secured) into dev_mode_on_by_dev_, and bit 31 (:6000 file
+    // service) into tunnel_by_dev_. A frame without fun leaves
     // the device absent from the map (Developer Mode state Unknown). Cheap
     // substring prefilter; full JSON parse only on candidate frames. See
     // research/10.03.
@@ -637,6 +643,8 @@ private:
     // updates it. Guarded by mu_. Read via developer_mode_state(). See
     // research/10.03-mqtt-field-encryption.md.
     std::map<std::string, bool>                 dev_mode_on_by_dev_;
+    // print.fun bit 31 by dev_id; see reports_file_tunnel().
+    std::map<std::string, bool>                 tunnel_by_dev_;
     // TUTK readiness per dev_id, see harvest_tutk_server_status(). Guarded
     // by mu_; tutk_ready_cv_ is notified on every update.
     std::map<std::string, bool>                 tutk_server_ready_by_dev_;

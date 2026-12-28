@@ -294,6 +294,28 @@ static void test_cloud_subtask_id_is_not_mapped_to_local_cover()
     CHECK(!a.lookup_synthetic_subtask("1261510494", &info));
 }
 
+// print.fun bit 31 is Studio's is_support_brtc: only then may a cover be
+// fetched over :6000 (on A1 / P1 that port is the camera, #156).
+static void test_fun_bit31_reports_the_file_tunnel()
+{
+    obn::Agent a(".");
+    // Unknown until a frame carries fun.
+    CHECK(!a.reports_file_tunnel("dev_x2d"));
+    run_local_msg(a, "dev_x2d", R"({"print":{"command":"push_status"}})");
+    CHECK(!a.reports_file_tunnel("dev_x2d"));
+    // X2D 01.03.00.00 (2026-12-27): bit 31 set.
+    run_local_msg(a, "dev_x2d",
+                  R"({"print":{"command":"push_status","fun":"40029FD1B30F9CB7"}})");
+    CHECK(a.reports_file_tunnel("dev_x2d"));
+    // Same value with bit 31 cleared; fun2 must not be read as fun.
+    run_local_msg(a, "dev_x2d",
+                  R"({"print":{"command":"push_status","fun":"40029FD1330F9CB7"}})");
+    CHECK(!a.reports_file_tunnel("dev_x2d"));
+    run_local_msg(a, "dev_p1", R"({"print":{"fun2":"FFFFFFFFFF"}})");
+    CHECK(!a.reports_file_tunnel("dev_p1"));
+    CHECK(!a.reports_file_tunnel("dev_other"));
+}
+
 static std::string mint_cover(obn::Agent& a, int n)
 {
     const std::string payload =
@@ -631,6 +653,7 @@ int main()
     test_synthetic_subtask_id_varies_with_timestamp();
     test_cloud_subtask_id_is_not_mapped_to_local_cover();
     test_synthetic_subtask_history_drops_the_oldest();
+    test_fun_bit31_reports_the_file_tunnel();
 
     // Selected-printer memory.
     test_selection_survives_agent_restart();

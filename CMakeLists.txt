@@ -824,11 +824,13 @@ if(OBN_BUILD_TESTS)
     set_tests_properties(ssdp_listener PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
 
-    # Cover cache: the .3mf entry reader and the staged-cover fallback. No
-    # Agent; the failing fetches dial loopback port 1 at most.
+    # Cover cache: the .3mf entry readers, the staged-cover fallback and the
+    # order of the printer sources. No Agent; the failing fetches dial
+    # loopback port 1 at most.
     add_executable(cover_cache_test tests/cover_cache_test.cpp
         tests/config_stub.cpp
         src/cover_cache.cpp
+        src/ftps.cpp
         src/json_lite.cpp
         src/lan_tls.cpp
         src/log.cpp
@@ -838,7 +840,8 @@ if(OBN_BUILD_TESTS)
         src/tunnel_upload.cpp
         src/model_metadata.cpp
         src/zip_read.cpp)
-    target_include_directories(cover_cache_test PRIVATE include ${OBN_GENERATED_DIR})
+    # `src` for src/ftps.cpp's private ftps_parse.hpp.
+    target_include_directories(cover_cache_test PRIVATE include src ${OBN_GENERATED_DIR})
     target_compile_definitions(cover_cache_test PRIVATE
         OBN_TESTING
         OBN_VERSION_STRING="${OBN_VERSION}"

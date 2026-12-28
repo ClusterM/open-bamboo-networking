@@ -1,5 +1,6 @@
 #include "obn/cover_cache.hpp"
 
+#include "obn/ftps.hpp"
 #include "obn/log.hpp"
 #include "obn/tunnel_upload.hpp"
 #include "obn/zip_read.hpp"
@@ -38,6 +39,30 @@ using SteadyClock = std::chrono::steady_clock;
 constexpr auto kNegCacheTimeout = std::chrono::seconds(60);
 
 std::unordered_map<std::string, SteadyClock::time_point> g_neg_cache;
+
+// Jobs every source answered for without an image: the same file would
+// give the same answer, so they are not fetched again this session.
+std::unordered_set<std::string> g_missed;
+
+// Printers whose :6000 did not complete a file-service login. A failed
+// login holds the connection for its whole timeout, and on a printer whose
+// :6000 is busy or is not the file service that connection can keep the
+// camera out; one failure ends :6000 cover fetches for the session.
+std::unordered_set<std::string> g_tunnel_down;
+
+// :6000 TLS plus the file-service login, all together. A healthy printer
+// answers in well under a second.
+constexpr int kTunnelHandshakeMs = 5000;
+
+// FTPS: the plate image sits near the start of a Studio .3mf, a few tens
+// of KB in. The limits bound the download for archives laid out otherwise.
+constexpr std::size_t kFtpsMaxDownload = std::size_t{4} << 20;
+constexpr int         kFtpsControlTimeoutS = 10;
+constexpr int         kFtpsDataTimeoutS    = 15;
+
+#ifdef OBN_TESTING
+int g_tunnel_dials = 0;
+#endif
 
 // Bounds how long another job of the same name and plate gets a staged image.
 constexpr auto kStagedMaxAge = std::chrono::hours(3);
@@ -152,9 +177,156 @@ long long ms_since(SteadyClock::time_point t0)
                SteadyClock::now() - t0).count();
 }
 
+bool tunnel_is_down(const std::string& dev_id)
+{
+    std::lock_guard<std::mutex> lk(g_inflight_mu);
+    return g_tunnel_down.count(dev_id) != 0;
+}
+
+void mark_tunnel_down(const std::string& dev_id)
+{
+    std::lock_guard<std::mutex> lk(g_inflight_mu);
+    g_tunnel_down.insert(dev_id);
+}
+
+// What one source did for a print.
+enum class Outcome {
+    Got,        // image in hand
+    Miss,       // the source answered: no file, or no image for the plate
+    Transient,  // could not tell (connect failed, timeout, read error)
+};
+
+struct Fetched {
+    Outcome                   outcome = Outcome::Transient;
+    std::vector<std::uint8_t> png;
+    std::string               source;  // for the log
+    std::string               error;
+};
+
+Fetched fetch_tunnel(const obn::tunnel_upload::ConnectParams& cp,
+                     const std::string& subtask_name, int plate_idx,
+                     SteadyClock::time_point t0)
+{
+    Fetched r;
+#ifdef OBN_TESTING
+    ++g_tunnel_dials;
+#endif
+    obn::tunnel_upload::Connection conn;
+    if (conn.connect(cp, &r.error) != 0) {
+        mark_tunnel_down(cp.dev_id);
+        OBN_INFO("cover_cache: :6000 on %s failed after %lld ms (%s); covers "
+                 "for this printer come over FTPS until restart",
+                 cp.dev_ip.c_str(), ms_since(t0), r.error.c_str());
+        return r;
+    }
+    const obn::tunnel_upload::ModelThumbnailOutcome thumb =
+        conn.fetch_model_tile_thumbnail(subtask_name, plate_idx);
+    if (!thumb.ok) {
+        r.error = thumb.error;
+        return r;
+    }
+    r.outcome = Outcome::Got;
+    r.png     = thumb.data;
+    r.source  = thumb.path;
+    return r;
+}
+
+// The print's .3mf over FTPS, read from the front only as far as the plate
+// image: the printer's FTP has no REST, so the transfer is cut off instead.
+// Only `subtask_name` names the file; a print started on the printer's
+// screen may report the project title instead and is not found here.
+Fetched fetch_ftps(const obn::tunnel_upload::ConnectParams& cp,
+                   const Sources& src, const std::string& subtask_name,
+                   int plate_idx, SteadyClock::time_point t0)
+{
+    Fetched r;
+    obn::ftps::ConnectConfig cfg;
+    cfg.host                = cp.dev_ip;
+    cfg.use_tls             = src.ftp_tls;
+    cfg.port                = src.ftp_port > 0 ? src.ftp_port
+                                               : (src.ftp_tls ? 990 : 21);
+    cfg.username            = cp.username.empty() ? std::string{"bblp"}
+                                                  : cp.username;
+    cfg.password            = cp.password;
+    cfg.ca_file             = src.ca_file;
+    cfg.tls_verify_hostname = cp.dev_id;
+    cfg.control_timeout_s   = kFtpsControlTimeoutS;
+    cfg.data_timeout_s      = kFtpsDataTimeoutS;
+
+    obn::ftps::Client cli;
+    if (std::string e = cli.connect(cfg); !e.empty()) {
+        r.error = "ftp connect: " + e;
+        return r;
+    }
+
+    // Where Studio's uploads and the printer's own downloads land.
+    const std::vector<std::string> names = {subtask_name + ".gcode.3mf",
+                                            subtask_name + ".3mf"};
+    std::string path;
+    bool        listed = false;
+    for (const char* dir : {"/cache", "/"}) {
+        std::vector<obn::ftps::Entry> entries;
+        if (!cli.list_entries(dir, &entries).empty()) continue;
+        listed = true;
+        for (const std::string& want : names) {
+            for (const auto& e : entries) {
+                if (!e.is_dir && e.name == want) {
+                    path = std::string(dir == std::string("/") ? "" : dir) +
+                           "/" + want;
+                    break;
+                }
+            }
+            if (!path.empty()) break;
+        }
+        if (!path.empty()) break;
+    }
+    if (path.empty()) {
+        cli.quit();
+        if (listed) {
+            r.outcome = Outcome::Miss;
+            r.error   = "no '" + subtask_name + ".gcode.3mf' on the printer";
+        } else {
+            r.error = "ftp listing failed";
+        }
+        return r;
+    }
+
+    const std::string n = std::to_string(plate_idx > 0 ? plate_idx : 1);
+    obn::zip::StreamReader reader(
+        {"Metadata/plate_" + n + ".png", "Metadata/plate_no_light_" + n + ".png"},
+        kMaxLocalThumbnailBytes, kFtpsMaxDownload);
+    const std::string rerr = cli.retr(path, [&](const void* d, std::size_t len) {
+        return reader.feed(static_cast<const std::uint8_t*>(d), len);
+    });
+    // A stream that ended on its own is a complete one.
+    if (rerr.empty()) reader.feed(nullptr, 0);
+    cli.quit();
+
+    std::string entry;
+    if (reader.best(&r.png, &entry)) {
+        r.outcome = Outcome::Got;
+        r.source  = "ftp:" + path + "#" + entry + " (" +
+                    std::to_string(reader.bytes_fed()) + " bytes read)";
+        return r;
+    }
+    const std::string why = reader.stop_reason();
+    if (!why.empty()) {
+        // The archive itself gave the answer; the same file gives it again.
+        r.outcome = Outcome::Miss;
+        r.error   = path + ": no plate " + n + " image (" + why + ")";
+    } else {
+        r.error = path + ": " + (rerr.empty() ? "archive ended early" : rerr);
+    }
+    OBN_DEBUG("cover_cache: FTPS %s after %lld ms", r.error.c_str(),
+              ms_since(t0));
+    return r;
+}
+
 // Sources, best first: the archive this plugin uploaded for the print (no
-// network, always this plate's image), then the printer's copy over :6000.
+// network, always this plate's image), the printer's copy over :6000 where
+// the printer has that service, then its copy over FTPS.
 void fetch_worker(obn::tunnel_upload::ConnectParams cp,
+                  Sources     src,
                   std::string subtask_name,
                   int         plate_idx,
                   std::string version,
@@ -168,44 +340,59 @@ void fetch_worker(obn::tunnel_upload::ConnectParams cp,
 
     if (write_staged(cp.dev_id, subtask_name, plate_idx, version)) return;
 
-    // TODO: add FTPS fallback — when :6000 is unreachable (A1 Mini and
-    // other printers that don't expose the BambuTunnel port), download
-    // /cache/<subtask_name>.gcode.3mf via FTPS RETR and extract
-    // Metadata/plate_N.png from the zip archive instead.
-    OBN_DEBUG("cover_cache: fetching '%s' plate %d ver=%s from %s over :6000",
+    OBN_DEBUG("cover_cache: fetching '%s' plate %d ver=%s from %s",
               subtask_name.c_str(), plate_idx,
               version.empty() ? "-" : version.c_str(), cp.dev_ip.c_str());
-    obn::tunnel_upload::Connection conn;
-    std::string err;
-    if (conn.connect(cp, &err) != 0) {
-        OBN_DEBUG("cover_cache: :6000 connect %s failed after %lld ms: %s; "
-                  "no cover for '%s' for the next %lld s",
-                  cp.dev_ip.c_str(), ms_since(t0), err.c_str(),
-                  subtask_name.c_str(),
-                  static_cast<long long>(kNegCacheTimeout.count()));
-        mark_neg_cache(inflight);
-        return;
-    }
 
-    const obn::tunnel_upload::ModelThumbnailOutcome thumb =
-        conn.fetch_model_tile_thumbnail(subtask_name, plate_idx);
-    if (!thumb.ok) {
-        OBN_DEBUG("cover_cache: %s for '%s' plate %d after %lld ms; "
-                  "no cover for the next %lld s",
-                  thumb.error.c_str(), subtask_name.c_str(), plate_idx,
-                  ms_since(t0), static_cast<long long>(kNegCacheTimeout.count()));
-        mark_neg_cache(inflight);
+    Fetched got;
+    bool    all_missed = true;
+    if (src.tunnel && !tunnel_is_down(cp.dev_id)) {
+        got = fetch_tunnel(cp, subtask_name, plate_idx, t0);
+        if (got.outcome != Outcome::Got) {
+            OBN_DEBUG("cover_cache: :6000 %s for '%s' plate %d after %lld ms",
+                      got.error.c_str(), subtask_name.c_str(), plate_idx,
+                      ms_since(t0));
+            // A login that failed marked the printer; it is not tried
+            // again, so it does not keep the job open. Errors after the
+            // login can be passing ones.
+            if (!tunnel_is_down(cp.dev_id)) all_missed = false;
+        }
+    }
+    if (got.outcome != Outcome::Got) {
+        got = fetch_ftps(cp, src, subtask_name, plate_idx, t0);
+        if (got.outcome == Outcome::Transient) all_missed = false;
+    }
+    // FTPS sees only the external storage; before the printer said whether
+    // it has :6000, a miss there is not the last word.
+    if (!src.tunnel_known) all_missed = false;
+
+    if (got.outcome != Outcome::Got) {
+        if (all_missed) {
+            {
+                std::lock_guard<std::mutex> lk(g_inflight_mu);
+                g_missed.insert(inflight);
+            }
+            OBN_INFO("cover_cache: no cover for '%s' plate %d: %s",
+                     subtask_name.c_str(), plate_idx, got.error.c_str());
+        } else {
+            OBN_DEBUG("cover_cache: no cover for '%s' plate %d after %lld ms "
+                      "(%s); retry in %lld s",
+                      subtask_name.c_str(), plate_idx, ms_since(t0),
+                      got.error.c_str(),
+                      static_cast<long long>(kNegCacheTimeout.count()));
+            mark_neg_cache(inflight);
+        }
         return;
     }
 
     fs::path out = path_for(subtask_name, plate_idx, version);
-    if (!write_atomic(out, thumb.data)) {
+    if (!write_atomic(out, got.png)) {
         OBN_DEBUG("cover_cache: write %s failed", out.string().c_str());
         mark_neg_cache(inflight);
         return;
     }
     OBN_INFO("cover_cache: wrote %s (%zu bytes) from %s in %lld ms",
-             out.string().c_str(), thumb.data.size(), thumb.path.c_str(),
+             out.string().c_str(), got.png.size(), got.source.c_str(),
              ms_since(t0));
 }
 
@@ -337,7 +524,8 @@ void ensure(const std::string& host,
             const std::string& password,
             const std::string& subtask_name,
             int                plate_idx,
-            const std::string& version)
+            const std::string& version,
+            const Sources&     sources)
 {
     if (host.empty() || subtask_name.empty()) return;
 
@@ -352,7 +540,7 @@ void ensure(const std::string& host,
     std::string key = inflight_key(subtask_name, plate_idx, version);
     {
         std::lock_guard<std::mutex> lk(g_inflight_mu);
-        if (is_neg_cached(key)) return;
+        if (g_missed.count(key) || is_neg_cached(key)) return;
     }
     if (!claim_inflight(key)) return;
 
@@ -361,21 +549,36 @@ void ensure(const std::string& host,
     cp.dev_id   = dev_id;
     cp.password = password;
     cp.username = user.empty() ? "bblp" : user;
+    cp.handshake_deadline_ms = kTunnelHandshakeMs;
 
-    std::thread(fetch_worker, std::move(cp), subtask_name, plate_idx, version,
-                std::move(key)).detach();
+    std::thread(fetch_worker, std::move(cp), sources, subtask_name, plate_idx,
+                version, std::move(key)).detach();
 }
 
 #ifdef OBN_TESTING
 // Test hooks: one fetch run on the calling thread (ensure() runs it on a
 // thread of its own), and a way to age staged images without sleeping.
 void test_fetch(const obn::tunnel_upload::ConnectParams& cp,
+                const Sources&                           sources,
                 const std::string&                       subtask_name,
                 int                                      plate_idx,
                 const std::string&                       version)
 {
-    fetch_worker(cp, subtask_name, plate_idx, version,
+    fetch_worker(cp, sources, subtask_name, plate_idx, version,
                  inflight_key(subtask_name, plate_idx, version));
+}
+
+int test_tunnel_dials() { return g_tunnel_dials; }
+
+bool test_tunnel_down(const std::string& dev_id) { return tunnel_is_down(dev_id); }
+
+// True when the job is cached as answered without an image for good.
+bool test_missed(const std::string& subtask_name, int plate_idx,
+                 const std::string& version)
+{
+    const std::string key = inflight_key(subtask_name, plate_idx, version);
+    std::lock_guard<std::mutex> lk(g_inflight_mu);
+    return g_missed.count(key) != 0;
 }
 
 void test_age_staged(std::chrono::seconds by)

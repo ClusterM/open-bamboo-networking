@@ -20,6 +20,10 @@ struct ConnectParams {
     std::string password;
     std::string client_id;  // random UUID when empty
     std::string client_ver; // OBN_VERSION_STRING when empty
+    // > 0: TLS dial plus login must finish within this many ms in total.
+    // 0 keeps the per-step timeouts (5 s dial, 3 s per read, up to 64
+    // steps), which can hold the connection for minutes.
+    int         handshake_deadline_ms = 0;
 };
 
 struct UploadRequest {
