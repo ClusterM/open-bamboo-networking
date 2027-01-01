@@ -10,6 +10,7 @@
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -87,10 +88,11 @@ struct CountingListener {
         socklen_t len = sizeof(a);
         ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len);
         port = ntohs(a.sin_port);
-        timeval tv{0, 100 * 1000};
-        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         th = std::thread([this] {
             while (!stop.load()) {
+                // poll, not SO_RCVTIMEO: macOS ignores that on accept().
+                pollfd p{fd, POLLIN, 0};
+                if (::poll(&p, 1, 100) <= 0) continue;
                 int c = ::accept(fd, nullptr, nullptr);
                 if (c < 0) continue;
                 accepted.fetch_add(1);
