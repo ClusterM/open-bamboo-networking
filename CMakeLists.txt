@@ -754,6 +754,17 @@ if(OBN_BUILD_TESTS)
     add_test(NAME plugin_symbols
         COMMAND probe_plugin $<TARGET_FILE:bambu_networking>)
 
+    # force_ftps in libBambuSource: the file browser never dials :6000 and
+    # its CTRL channel answers without a :6000 session (#176). dlopen-based,
+    # POSIX only.
+    if(NOT WIN32)
+        find_package(Threads REQUIRED)
+        add_executable(bambusource_ftps_test tests/bambusource_ftps_test.cpp)
+        target_link_libraries(bambusource_ftps_test PRIVATE dl Threads::Threads)
+        add_test(NAME bambusource_ftps
+            COMMAND bambusource_ftps_test $<TARGET_FILE:BambuSource>)
+    endif()
+
     add_executable(log_test tests/log_test.cpp
         tests/config_stub.cpp
         src/log.cpp

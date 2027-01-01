@@ -1058,8 +1058,9 @@ static bool dial_local_tls(Tunnel* t, const char* who)
 
 // TUTK tunnel opened for the file browser whose TUTK session did not come
 // up (legacy transport, unreachable) or with force_ftps set: switch the
-// CTRL channel to the printer's LAN :6000 route.
-static bool fallback_to_lan(Tunnel* t)
+// CTRL channel to the printer's LAN route. `dial` false only adopts the
+// LAN address (the FTPS bridge needs the host and access code, not :6000).
+static bool fallback_to_lan(Tunnel* t, bool dial = true)
 {
     const std::string dev_id = t->url.device;
     std::string lan_url = query_plugin("obn_get_lan_camera_url", dev_id);
@@ -1070,7 +1071,7 @@ static bool fallback_to_lan(Tunnel* t)
         return false;
     }
     obn::lan_tls::registry_put_ip_serial(t->url.host, t->url.device);
-    return dial_local_tls(t, "fallback_to_lan");
+    return !dial || dial_local_tls(t, "fallback_to_lan");
 }
 
 
@@ -1836,7 +1837,6 @@ static void native_ctrl_send_worker(Tunnel* t)
             req = std::move(t->ctrl_in.front());
             t->ctrl_in.pop_front();
         }
-        if (!t->ssl || !t->tl_session) continue;
         int cmdtype = 0, sequence = 0;
         obn::json::Value body;
         bool parsed = parse_ctrl_request(req.body, &cmdtype, &sequence, &body);
@@ -1860,6 +1860,20 @@ static void native_ctrl_send_worker(Tunnel* t)
             log_at(LL_DEBUG, t->logger, t->log_ctx,
                     "ctrl: FTPS bridge served cmd=0x%04x seq=%d",
                     cmdtype, sequence);
+            continue;
+        }
+        if (!t->ssl || !t->tl_session) {
+            // FTPS-only channel (force_ftps, no :6000 session): answer
+            // whatever the bridge does not serve, so Studio does not wait
+            // for a reply that never comes.
+            log_fmt(t->logger, t->log_ctx,
+                    "ctrl: no :6000 session, cmd=0x%04x seq=%d not supported",
+                    cmdtype, sequence);
+            if (parsed) {
+                auto env = make_reply_envelope(cmdtype, sequence, kResApiUnsupport,
+                                               obn::json::Value(obn::json::Object{}));
+                push_reply(t, {make_wire_reply(env, nullptr, 0)});
+            }
             continue;
         }
         if (parsed) {
@@ -1912,6 +1926,35 @@ static void log_abandoned_handshake(Tunnel* t)
             "ctrl: handshake abandoned in phase %d after %lld ms (%s)",
             static_cast<int>(t->tl_session->phase()), tl_elapsed_ms(t),
             t->tl_session->handshake_note().c_str());
+}
+
+// force_ftps: the file browser is served over FTPS alone. Never log in on
+// :6000 for it: on printers whose :6000 is only the MJPEG camera service
+// (A1 / P1) the CTRL login gets no reply, and an open session there takes
+// one of the printer's few stream slots.
+static int start_ftps_only_ctrl(Tunnel* t)
+{
+    {
+        std::lock_guard<std::mutex> lk(t->mjpg_io_mu);
+        if (t->ssl) {
+            SSL_shutdown(t->ssl);
+            SSL_free(t->ssl);
+            t->ssl = nullptr;
+        }
+        if (obn::os::socket_valid(t->fd)) {
+            obn::os::close_socket(t->fd);
+            t->fd = obn::os::kInvalidSocket;
+        }
+    }
+    t->tl_session.reset();
+    if (!t->ctrl_mode) {
+        t->ctrl_mode = true;
+        t->ctrl_stop.store(false, std::memory_order_release);
+        t->ctrl_worker = std::thread(native_ctrl_send_worker, t);
+        log_fmt(t->logger, t->log_ctx,
+                "ctrl: force_ftps set, file browser over FTPS only (no :6000 session)");
+    }
+    return Bambu_success;
 }
 
 static int start_native_ctrl_handshake(Tunnel* t)
@@ -2148,6 +2191,14 @@ static int bambu_open_impl(Bambu_Tunnel tunnel)
         return Bambu_success;
     }
 
+    // force_ftps: the file browser will not use :6000 (StartStreamEx goes
+    // to the FTPS bridge), so dial only once StartStream asks for video.
+    if (ftps_bridge_enabled()) {
+        log_fmt(t->logger, t->log_ctx,
+                "Bambu_Open: force_ftps set, deferring :6000 dial to StartStream");
+        return Bambu_success;
+    }
+
     if (!dial_local_tls(t, "Bambu_Open")) {
         if (!t->url.device.empty()) {
             log_fmt(t->logger, t->log_ctx,
@@ -2221,6 +2272,17 @@ static int bambu_start_stream_impl(Bambu_Tunnel tunnel, bool /*video*/)
 
     if (t->url.scheme == Scheme::Tutk)
         return t->tutk_source ? Bambu_success : open_tutk(t);
+    // Bambu_Open deferred the dial (force_ftps): the video needs it now.
+    if (t->url.scheme == Scheme::Local && !t->ssl && !t->ctrl_mode &&
+        ftps_bridge_enabled() && !dial_local_tls(t, "Bambu_StartStream")) {
+        if (!t->url.device.empty()) {
+            log_fmt(t->logger, t->log_ctx,
+                    "Bambu_StartStream: attempting TUTK cloud fallback for dev=%s",
+                    t->url.device.c_str());
+            if (fallback_to_tutk(t)) return open_tutk(t);
+        }
+        return -1;
+    }
     if (t->url.scheme == Scheme::Local && !t->ssl) return -1;
     if ((t->url.scheme == Scheme::Rtsps ||
          t->url.scheme == Scheme::Rtsp) && !t->rtsp_pass) return -1;
@@ -2264,14 +2326,17 @@ static int bambu_start_stream_ex_impl(Bambu_Tunnel tunnel, int type)
         if (t->url.scheme == Scheme::Tutk) {
             // The FTPS bridge talks to the printer's FTPS server, so
             // force_ftps needs the LAN route.
-            if (ftps_bridge_enabled()) {
+            const bool bridge = ftps_bridge_enabled();
+            if (bridge) {
                 log_fmt(t->logger, t->log_ctx,
                         "ctrl: force_ftps set, file browser goes over LAN");
             } else if (t->tutk_ctrl || start_tutk_ctrl(t)) {
                 return Bambu_success;
             }
-            if (!fallback_to_lan(t)) return -1;
+            if (!fallback_to_lan(t, /*dial=*/!bridge)) return -1;
         }
+        if (t->url.scheme == Scheme::Local && ftps_bridge_enabled())
+            return start_ftps_only_ctrl(t);
         // Bambu_Open skips the :6000 dial for lv=rtsps/rtsp URLs, which
         // Studio also hands to the file browser.
         if (t->url.scheme == Scheme::Local && !t->ssl &&

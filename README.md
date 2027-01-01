@@ -502,7 +502,7 @@ Spaces around `=` are optional.
 
 | Key | Default | Effect |
 | --- | --- | --- |
-| `force_ftps` | `0` | Force FTPS (port 990) for file transfer instead of the native TLS :6000 protocol. Thumbnails, timelapse files, and internal storage (eMMC) browsing are not available in this mode. Useful when the printer's :6000 file browser is broken (e.g. some A1 firmware versions). For a cloud-bound printer the file browser then uses the LAN address instead of TUTK. |
+| `force_ftps` | `0` | Force FTPS (port 990) for file transfer instead of the native TLS :6000 protocol. Thumbnails, timelapse files, and internal storage (eMMC) browsing are not available in this mode. Useful when the printer's :6000 file browser is broken (e.g. some A1 firmware versions) or absent: the file browser then never connects to :6000, so it also works on a P1S or A1, where :6000 only serves the camera. Such a printer usually needs `patch_mqtt_ipcam_file = 1` as well, or Studio does not offer the file browser at all. For a cloud-bound printer the file browser then uses the LAN address instead of TUTK. |
 | `disable_camera_preview` | `0` | Disable the annoying static "Printer Preview" JPEG snapshot shown in the device panel when live view is off. |
 | `force_timelapse_external` | `0` | Always save timelapse to external storage (USB/SD), ignoring the Internal/External toggle in the print dialog (Studio defaults to internal). |
 
